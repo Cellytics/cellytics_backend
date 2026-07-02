@@ -27,7 +27,7 @@ function SidebarRoot({ children }: SidebarProps) {
   return (
     <aside className="flex h-screen w-64 flex-col bg-navy text-white shadow-xl">
       <div className="border-b border-white/10 px-5 py-5">
-        <h1 className="font-serif text-xl font-bold text-white">Christ Embassy Portal</h1>
+        <h1 className="font-serif text-xl font-bold text-white">Cellytics Portal</h1>
         <p className="mt-1 text-xs uppercase tracking-[0.2em] text-gold">Cellytics</p>
       </div>
 
@@ -37,7 +37,7 @@ function SidebarRoot({ children }: SidebarProps) {
             {user.name.charAt(0).toUpperCase()}
           </div>
           <p className="text-sm font-semibold">{user.name}</p>
-          <p className="text-xs text-slate-300">{user.phone}</p>
+          {/* <p className="text-xs text-slate-300">{user.phone}</p> */}
           <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-gold">
             {user.role.split('_').join(' ')}
           </p>
