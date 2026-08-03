@@ -32,16 +32,16 @@ class CellStatus(str, Enum):
 # ═══════════════════════════════════════════════════════════════════════════════
 
 class LoginRequest(BaseModel):
-    phone: str = Field(..., description="Phone number with country code e.g. +237690000000")
+    code: str = Field(..., description="Login code assigned to your unit (e.g. C1_1_1 or F2)")
     pin: str = Field(..., description="6-digit PIN")
 
-    @validator("phone")
-    def validate_phone(cls, v):
-        if not v.startswith("+"):
-            raise ValueError("Phone must start with +")
-        if not v[1:].isdigit():
-            raise ValueError("Phone must contain only digits after +")
-        return v
+    @validator("code")
+    def validate_code(cls, v):
+        if not isinstance(v, str):
+            raise ValueError("Code must be a string")
+        if len(v.strip()) == 0:
+            raise ValueError("Code must not be empty")
+        return v.strip()
 
     @validator("pin", pre=True)
     def validate_pin(cls, v):
@@ -58,6 +58,7 @@ class LoginRequest(BaseModel):
 class UserResponse(BaseModel):
     id: str
     phone: str
+    code: Optional[str] = None
     name: str
     role: UserRole
     cell_id: Optional[str] = None
@@ -108,6 +109,7 @@ class FellowshipCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     location: Optional[str] = Field(None, max_length=255)
     zone_id: UUID = Field(..., description="Zone this fellowship belongs to")
+    login_code: Optional[str] = Field(None, description="Optional custom login code for this fellowship")
 
 
 class FellowshipUpdate(BaseModel):
@@ -120,6 +122,7 @@ class FellowshipResponse(BaseModel):
     name: str
     location: Optional[str]
     zone_id: str
+    login_code: Optional[str]
     created_at: datetime
 
     class Config:
@@ -133,6 +136,7 @@ class FellowshipResponse(BaseModel):
 class SeniorCellCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=100)
     fellowship_id: UUID = Field(..., description="Fellowship this senior cell belongs to")
+    leader_phone: Optional[str] = Field(None, description="Optional phone for the senior cell leader to create and assign")
 
 
 class SeniorCellUpdate(BaseModel):
@@ -143,6 +147,7 @@ class SeniorCellResponse(BaseModel):
     id: str
     name: str
     fellowship_id: str
+    login_code: Optional[str]
     created_at: datetime
 
     class Config:
@@ -158,6 +163,7 @@ class CellCreate(BaseModel):
     senior_cell_id: UUID = Field(..., description="Senior cell this cell belongs to")
     default_meeting_day: str = Field("monday", description="Default meeting day: monday-sunday")
     meeting_time: Optional[str] = Field(None, description="Meeting time in HH:MM format")
+    leader_phone: Optional[str] = Field(None, description="Optional phone for the cell leader to create and assign")
 
     @validator("default_meeting_day")
     def validate_meeting_day(cls, v):
@@ -193,6 +199,7 @@ class CellResponse(BaseModel):
     senior_cell_id: str
     default_meeting_day: str
     meeting_time: Optional[str]
+    login_code: Optional[str]
     created_at: datetime
 
     class Config:

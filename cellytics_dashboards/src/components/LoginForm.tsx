@@ -7,7 +7,7 @@ import { ErrorAlert } from './ErrorAlert';
 import { useAuth } from '@/context/AuthContext';
 
 export function LoginForm() {
-  const [phone, setPhone] = useState('');
+  const [code, setCode] = useState('');
   const [pin, setPin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
@@ -18,8 +18,8 @@ export function LoginForm() {
     event.preventDefault();
     setError(null);
 
-    if (!phone.trim()) {
-      setError('Phone number is required');
+    if (!code.trim()) {
+      setError('Login code is required');
       return;
     }
 
@@ -30,7 +30,7 @@ export function LoginForm() {
 
     setIsLoading(true);
     try {
-      await login(phone, pin);
+      await login(code, pin);
       router.push('/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed. Please try again.');
@@ -44,20 +44,20 @@ export function LoginForm() {
       {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
 
       <div>
-        <label htmlFor="phone" className="mb-1 block text-sm font-medium text-gray-700">
-          Phone Number
+        <label htmlFor="code" className="mb-1 block text-sm font-medium text-gray-700">
+          Login Code
         </label>
         <input
-          id="phone"
-          type="tel"
-          value={phone}
-          onChange={(event) => setPhone(event.target.value)}
-          placeholder="+237690000000"
+          id="code"
+          type="text"
+          value={code}
+          onChange={(event) => setCode(event.target.value)}
+          placeholder="e.g. F1 or F1_SC2_C3"
           required
           disabled={isLoading}
           className="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-transparent focus:ring-2 focus:ring-gold disabled:bg-gray-100"
         />
-        <p className="mt-1 text-xs text-gray-500">Include country code, e.g. +237.</p>
+        <p className="mt-1 text-xs text-gray-500">Enter your fellowship/senior-cell/cell code.</p>
       </div>
 
       <div>

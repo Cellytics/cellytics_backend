@@ -20,7 +20,7 @@ import { ErrorAlert } from './ErrorAlert';
 interface CreateFellowshipModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSubmit: (name: string, location?: string) => Promise<void>;
+  onSubmit: (name: string, location?: string, leader_phone?: string) => Promise<any>;
   isLoading?: boolean;
   error?: string | null;
 }
@@ -33,6 +33,7 @@ export function CreateFellowshipModal({
   error,
 }: CreateFellowshipModalProps) {
   const [formData, setFormData] = useState({ name: '', location: '' });
+    const [formData, setFormData] = useState({ name: '', location: '', leader_phone: '' });
   const [localError, setLocalError] = useState<string | null>(null);
 
   if (!isOpen) return null;
@@ -47,7 +48,11 @@ export function CreateFellowshipModal({
     }
 
     try {
-      await onSubmit(formData.name, formData.location || undefined);
+      const result = await onSubmit(
+        formData.name,
+        formData.location || undefined,
+        formData.leader_phone || undefined
+      );
       setFormData({ name: '', location: '' });
       onClose();
     } catch (err) {
@@ -121,6 +126,48 @@ export function CreateFellowshipModal({
                 disabled={isLoading}
               />
             </div>
+            {/* Leader Phone (optional) */}
+            <div>
+              <label htmlFor="leader_phone" className="block text-sm font-medium text-gray-700 mb-1">
+                Leader Phone (Optional)
+              </label>
+              <input
+                id="leader_phone"
+                type="text"
+                value={formData.leader_phone}
+                onChange={(e) => setFormData({ ...formData, leader_phone: e.target.value })}
+                placeholder="e.g., +237699000000"
+                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-gold focus:border-transparent outline-none"
+                disabled={isLoading}
+              />
+            </div>
+      {confirmation && (
+        <div className="fixed inset-0 flex items-center justify-center z-60 p-4">
+          <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
+            <h3 className="text-lg font-semibold text-navy mb-2">Fellowship Created</h3>
+            <p className="text-sm text-slate-600 mb-4">The fellowship was created successfully.</p>
+            {confirmation.login_code && (
+              <div className="mb-3 p-3 bg-slate-50 rounded">
+                <p className="text-sm text-slate-700">Login Code: <strong className="text-navy">{confirmation.login_code}</strong></p>
+                <p className="text-sm text-slate-600">Default PIN: <strong className="text-navy">123456</strong></p>
+                {confirmation.leader_phone && (
+                  <p className="text-sm text-slate-600">Leader Phone: {confirmation.leader_phone}</p>
+                )}
+              </div>
+            )}
+            <div className="flex justify-end mt-4">
+              <Button
+                onClick={() => {
+                  setConfirmation(null);
+                  onClose();
+                }}
+              >
+                OK
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
 
             {/* Buttons */}
             <div className="flex gap-3 pt-4">

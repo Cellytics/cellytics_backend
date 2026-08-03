@@ -70,6 +70,7 @@ export interface CreateFellowshipRequest {
   name: string;
   location?: string;
   zone_id: string;
+  leader_phone?: string;
 }
 
 export interface FellowshipResponse {
@@ -78,6 +79,7 @@ export interface FellowshipResponse {
   location?: string | null;
   zone_id: string;
   created_at: string;
+  login_code?: string;
 }
 
 export interface SeniorCellResponse {
@@ -86,6 +88,7 @@ export interface SeniorCellResponse {
   fellowship_id: string;
   leader_name?: string | null;
   created_at: string;
+  login_code?: string;
 }
 
 export interface CellResponse {
@@ -96,6 +99,7 @@ export interface CellResponse {
   default_meeting_day?: string;
   meeting_time?: string | null;
   created_at: string;
+  login_code?: string;
 }
 
 export interface ZoneReport {

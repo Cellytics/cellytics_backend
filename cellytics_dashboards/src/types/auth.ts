@@ -10,6 +10,7 @@ export type UserRole = 'cell_leader' | 'senior_cell_leader' | 'fellowship_pastor
 export interface User {
   id: string;
   phone: string;
+  code?: string;
   name: string;
   role: UserRole;
   zone_id?: string;
@@ -20,7 +21,7 @@ export interface User {
 }
 
 export interface LoginRequest {
-  phone: string;
+  code: string;
   pin: string;
 }
 
@@ -34,7 +35,7 @@ export interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (phone: string, pin: string) => Promise<void>;
+  login: (code: string, pin: string) => Promise<void>;
   logout: () => void;
   error: string | null;
 }

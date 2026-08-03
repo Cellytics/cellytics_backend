@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Button } from '@/components/Button';
+import CreateCellModal from '@/components/CreateCellModal';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE_URL } from '@/lib/api';
 import { AUTH_TOKEN_KEY } from '@/utils/constants';
@@ -40,6 +41,8 @@ export default function CellsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>('');
+  const [showCreate, setShowCreate] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
 
   useEffect(() => {
     if (!fellowshipId) return;
@@ -94,6 +97,9 @@ export default function CellsPage() {
           <div className="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
             <h1 className="font-serif text-2xl font-bold text-navy">All Cells</h1>
             <p className="mt-1 text-slate-500">View and manage all cells in this fellowship</p>
+            <div className="mt-4">
+              <Button onClick={() => setShowCreate(true)}>Create Cell</Button>
+            </div>
           </div>
         </div>
 
@@ -167,9 +173,27 @@ export default function CellsPage() {
                       <td className="px-6 py-4 text-slate-700">{formatNumber(cell.souls_won)}</td>
                       <td className="px-6 py-4 text-slate-700">{formatMoney(cell.finance)}</td>
                       <td className="px-6 py-4">
-                        <Link href={`/dashboard/fellowship/${fellowshipId}/cells/${cell.cell_id}`} className="text-sm font-semibold text-navy hover:text-gold">
-                          View Report
-                        </Link>
+                        <div className="flex gap-2">
+                          <Link href={`/dashboard/fellowship/${fellowshipId}/cells/${cell.cell_id}`} className="text-sm font-semibold text-navy hover:text-gold">View Report</Link>
+                          <button
+                            className="text-sm text-slate-600 hover:text-navy"
+                            onClick={async () => {
+                              if (!confirm('Regenerate cell login code?')) return;
+                              const token = localStorage.getItem(AUTH_TOKEN_KEY);
+                              try {
+                                const resp = await fetch(`${API_BASE_URL}/api/admin/cells/${cell.cell_id}/regenerate-code`, { method: 'PATCH', headers: { 'Authorization': `Bearer ${token}` } });
+                                if (!resp.ok) throw new Error('Failed to regenerate');
+                                const data = await resp.json();
+                                alert(`New code: ${data.login_code}`);
+                                window.location.reload();
+                              } catch (e) {
+                                alert(e instanceof Error ? e.message : 'Error');
+                              }
+                            }}
+                          >
+                            Regenerate
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ))}
@@ -179,6 +203,37 @@ export default function CellsPage() {
           </div>
         )}
       </div>
+      <CreateCellModal
+        isOpen={showCreate}
+        onClose={() => setShowCreate(false)}
+        onSubmit={async (name: string, leader_phone?: string) => {
+          // For cell creation we need a senior_cell_id; for now, create under first senior cell if available
+          setIsCreating(true);
+          try {
+            // fetch senior cells for this fellowship to find a parent
+            const scResp = await fetch(`${API_BASE_URL}/api/admin/senior-cells?fellowship_id=${fellowshipId}`);
+            if (!scResp.ok) throw new Error('Failed to fetch senior cells');
+            const scList = await scResp.json();
+            if (!scList || scList.length === 0) throw new Error('No senior cells available; create a senior cell first');
+            const seniorCellId = scList[0].id;
+            const response = await fetch(`${API_BASE_URL}/api/admin/cells`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name, senior_cell_id: seniorCellId, leader_phone }),
+            });
+            if (!response.ok) {
+              const text = await response.text();
+              throw new Error(text || 'Failed to create cell');
+            }
+            const result = await response.json();
+            setCells((prev) => [...prev, { cell_id: result.id, cell_name: result.name, senior_cell_name: '', leader_name: null, status: '', attendance: 0, souls_won: 0, finance: 0 }]);
+            return result;
+          } finally {
+            setIsCreating(false);
+          }
+        }}
+        isLoading={isCreating}
+      />
     </div>
   );
 }

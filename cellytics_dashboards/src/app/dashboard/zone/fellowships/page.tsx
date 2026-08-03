@@ -155,17 +155,37 @@ export default function FellowshipsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoneId]);
 
-  const createFellowship = async (name: string, location?: string) => {
+  const createFellowship = async (name: string, location?: string, leader_phone?: string) => {
     if (!zoneId) return;
     setIsSaving(true);
     try {
-      await zoneService.createFellowship({ name, location, zone_id: zoneId });
+      const resp = await zoneService.createFellowship({ name, location, zone_id: zoneId, leader_phone });
       setSuccess(`Fellowship "${name}" created successfully.`);
       await load();
+      return resp;
     } catch (err) {
       const message = getErrorMessage(err);
       setError(message);
       throw new Error(message);
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const regenerateFellowship = async (fellowshipId: string, cascade = false) => {
+    setIsSaving(true);
+    setError(null);
+    try {
+      const response = await fetch(`${API_BASE_URL}/api/admin/fellowships/${fellowshipId}/regenerate-code?cascade=${cascade}`, {
+        method: 'PATCH',
+        headers: { 'Authorization': `Bearer ${localStorage.getItem(AUTH_TOKEN_KEY)}` },
+      });
+      if (!response.ok) throw new Error('Failed to regenerate code');
+      const result = await response.json();
+      setSuccess(`Login code regenerated: ${result.login_code}`);
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err));
     } finally {
       setIsSaving(false);
     }
@@ -260,6 +280,12 @@ export default function FellowshipsPage() {
                       </Button>
                       <Button variant="danger" onClick={() => deleteFellowship(fellowship)} disabled={isSaving}>
                         Delete
+                      </Button>
+                      <Button variant="secondary" onClick={() => {
+                        const cascade = window.confirm('Also regenerate child senior-cells and cells? Click OK to cascade.');
+                        regenerateFellowship(fellowship.id, cascade);
+                      }}>
+                        Regenerate Code
                       </Button>
                     </div>
                   </div>
