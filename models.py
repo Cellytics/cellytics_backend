@@ -46,6 +46,7 @@ class Zone(Base):
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
     location = Column(String(200), nullable=True)  # ← ADD THIS LINE
     description = Column(Text, nullable=True) 
+    login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (UniqueConstraint('name', 'region_id', name='uq_zone_name_region'),)
 
@@ -71,6 +72,7 @@ class Fellowship(Base):
     zone_id = Column(UUID(as_uuid=True), ForeignKey("zones.id", ondelete="CASCADE"), nullable=False)
     pastor_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (UniqueConstraint('name', 'zone_id', name='uq_fellowship_name_zone'),)
 
@@ -95,6 +97,7 @@ class SeniorCell(Base):
     leader_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     leader_name = Column(String(100), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (UniqueConstraint('name', 'fellowship_id', name='uq_senior_cell_name_fellowship'),)
 
@@ -123,6 +126,7 @@ class Cell(Base):
     meeting_time = Column(Time, nullable=True)
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (
         UniqueConstraint('name', 'senior_cell_id', name='uq_cell_name_senior_cell'),
@@ -160,6 +164,7 @@ class User(Base):
     is_active = Column(Boolean, default=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
     last_login = Column(DateTime(timezone=True), nullable=True)
+    login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (
         CheckConstraint(

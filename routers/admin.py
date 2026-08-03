@@ -7,6 +7,7 @@ from datetime import time as time_type
 from uuid import UUID
 from typing import Optional
 import logging
+import secrets
 
 from database import get_session
 from models import User, Zone, Fellowship, SeniorCell, Cell
@@ -230,6 +231,14 @@ async def create_fellowship(
             location=request.location,
             zone_id=request.zone_id,
         )
+        # Assign a simple fellowship login code if not provided
+        if getattr(request, "login_code", None):
+            fellowship.login_code = request.login_code
+        else:
+            # count existing fellowships in zone
+            res = await session.execute(select(Fellowship).where(Fellowship.zone_id == request.zone_id))
+            count = len(res.scalars().all())
+            fellowship.login_code = f"F{count+1}"
         session.add(fellowship)
         await session.commit()
         await session.refresh(fellowship)
@@ -239,6 +248,7 @@ async def create_fellowship(
             name=fellowship.name,
             location=fellowship.location,
             zone_id=str(fellowship.zone_id),
+            login_code=fellowship.login_code,
             created_at=fellowship.created_at,
         )
 
@@ -405,7 +415,36 @@ async def create_senior_cell(
             name=request.name,
             fellowship_id=request.fellowship_id,
         )
+        # assign senior cell login code using fellowship code
+        fellowship = await AdminService.get_fellowship_by_id(session, request.fellowship_id)
+        sc_res = await session.execute(select(SeniorCell).where(SeniorCell.fellowship_id == request.fellowship_id))
+        sc_count = len(sc_res.scalars().all())
+        if fellowship and fellowship.login_code:
+            senior_cell.login_code = f"{fellowship.login_code}_SC{sc_count+1}"
+        else:
+            senior_cell.login_code = f"SC{sc_count+1}"
+
         session.add(senior_cell)
+        await session.flush()
+
+        # Optionally create leader user if phone provided
+        leader_phone = getattr(request, 'leader_phone', None)
+        if leader_phone:
+            leader = User(
+                phone=leader_phone,
+                name=f"Elder - {request.name}",
+                pin_hash=hash_default_pin(),
+                role='senior_cell_leader',
+                senior_cell_id=senior_cell.id,
+                fellowship_id=senior_cell.fellowship_id,
+                zone_id=fellowship.zone_id if fellowship else None,
+                is_active=True,
+            )
+            leader.login_code = senior_cell.login_code
+            session.add(leader)
+            await session.flush()
+            senior_cell.leader_id = leader.id
+
         await session.commit()
         await session.refresh(senior_cell)
 
@@ -413,6 +452,7 @@ async def create_senior_cell(
             id=str(senior_cell.id),
             name=senior_cell.name,
             fellowship_id=str(senior_cell.fellowship_id),
+            login_code=senior_cell.login_code,
             created_at=senior_cell.created_at,
         )
 
@@ -579,7 +619,35 @@ async def create_cell(
             default_meeting_day=request.default_meeting_day,
             meeting_time=meeting_time_obj,
         )
+        # assign cell login code based on senior_cell
+        senior_cell = await AdminService.get_senior_cell_by_id(session, request.senior_cell_id)
+        cell_res = await session.execute(select(Cell).where(Cell.senior_cell_id == request.senior_cell_id))
+        cell_count = len(cell_res.scalars().all())
+        if senior_cell and senior_cell.login_code:
+            cell.login_code = f"{senior_cell.login_code}_C{cell_count+1}"
+        else:
+            cell.login_code = f"C{cell_count+1}"
+
         session.add(cell)
+        await session.flush()
+
+        leader_phone = getattr(request, 'leader_phone', None)
+        if leader_phone:
+            leader = User(
+                phone=leader_phone,
+                name=f"Leader - {request.name}",
+                pin_hash=hash_default_pin(),
+                role='cell_leader',
+                cell_id=cell.id,
+                senior_cell_id=cell.senior_cell_id,
+                fellowship_id=senior_cell.fellowship_id if senior_cell else None,
+                zone_id=senior_cell.fellowship.zone_id if senior_cell and senior_cell.fellowship else None,
+                is_active=True,
+            )
+            leader.login_code = cell.login_code
+            session.add(leader)
+            await session.flush()
+
         await session.commit()
         await session.refresh(cell)
 
@@ -589,6 +657,7 @@ async def create_cell(
             senior_cell_id=str(cell.senior_cell_id),
             default_meeting_day=cell.default_meeting_day,
             meeting_time=cell.meeting_time.isoformat() if cell.meeting_time else None,
+            login_code=cell.login_code,
             created_at=cell.created_at,
         )
 
@@ -727,6 +796,201 @@ async def delete_cell(
     except Exception as e:
         await session.rollback()
         raise HTTPException(status_code=500, detail="Cell deletion failed")
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# REGENERATE LOGIN CODES
+# ═══════════════════════════════════════════════════════════════════════════════
+
+
+@router.patch("/admin/fellowships/{fellowship_id}/regenerate-code", response_model=FellowshipResponse)
+async def regenerate_fellowship_code(
+    fellowship_id: UUID,
+    cascade: bool = Query(False),
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Regenerate the fellowship login code. Optionally cascade to senior cells and cells."""
+    check_zonal_admin(current_user)
+
+    fellowship = await AdminService.get_fellowship_by_id(session, fellowship_id)
+    if not fellowship:
+        raise HTTPException(status_code=404, detail="Fellowship not found")
+    await ensure_fellowship_access(session, current_user, fellowship_id)
+
+    try:
+        # generate unique code
+        for _ in range(10):
+            candidate = f"F{secrets.token_hex(3).upper()}"
+            res = await session.execute(select(Fellowship).where(Fellowship.login_code == candidate))
+            if not res.scalars().first():
+                break
+        else:
+            raise HTTPException(status_code=500, detail="Failed to generate unique fellowship code")
+
+        fellowship.login_code = candidate
+
+        # update fellowship pastor user login_code if present
+        if fellowship.pastor_id:
+            pastor = await session.get(User, fellowship.pastor_id)
+            if pastor:
+                pastor.login_code = candidate
+
+        if cascade:
+            # regenerate senior cell and cell codes under this fellowship
+            for sc in fellowship.senior_cells:
+                sc_code = f"{candidate}_SC{secrets.token_hex(2).upper()}"
+                sc.login_code = sc_code
+                # update senior cell leader
+                if sc.leader_id:
+                    leader = await session.get(User, sc.leader_id)
+                    if leader:
+                        leader.login_code = sc_code
+
+                # regenerate child cells
+                for c in sc.cells:
+                    c_code = f"{sc_code}_C{secrets.token_hex(2).upper()}"
+                    c.login_code = c_code
+                    if c.leader_id:
+                        cleader = await session.get(User, c.leader_id)
+                        if cleader:
+                            cleader.login_code = c_code
+
+        await session.commit()
+        await session.refresh(fellowship)
+
+        return FellowshipResponse(
+            id=str(fellowship.id),
+            name=fellowship.name,
+            location=fellowship.location,
+            zone_id=str(fellowship.zone_id),
+            login_code=fellowship.login_code,
+            created_at=fellowship.created_at,
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        await session.rollback()
+        logger.error(f"Fellowship regenerate failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to regenerate fellowship code")
+
+
+@router.patch("/admin/senior-cells/{senior_cell_id}/regenerate-code", response_model=SeniorCellResponse)
+async def regenerate_senior_cell_code(
+    senior_cell_id: UUID,
+    cascade: bool = Query(False),
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Regenerate the senior cell login code. Optionally cascade to child cells."""
+    check_fellowship_pastor(current_user)
+
+    senior_cell = await AdminService.get_senior_cell_by_id(session, senior_cell_id)
+    if not senior_cell:
+        raise HTTPException(status_code=404, detail="Senior cell not found")
+    await ensure_senior_cell_access(session, current_user, senior_cell_id)
+
+    try:
+        # get parent fellowship code if available
+        fellowship = await AdminService.get_fellowship_by_id(session, senior_cell.fellowship_id)
+        prefix = fellowship.login_code if fellowship and fellowship.login_code else f"SC{secrets.token_hex(2).upper()}"
+
+        for _ in range(10):
+            candidate = f"{prefix}_SC{secrets.token_hex(2).upper()}"
+            res = await session.execute(select(SeniorCell).where(SeniorCell.login_code == candidate))
+            if not res.scalars().first():
+                break
+        else:
+            raise HTTPException(status_code=500, detail="Failed to generate unique senior cell code")
+
+        senior_cell.login_code = candidate
+
+        # update leader
+        if senior_cell.leader_id:
+            leader = await session.get(User, senior_cell.leader_id)
+            if leader:
+                leader.login_code = candidate
+
+        if cascade:
+            for c in senior_cell.cells:
+                c_code = f"{candidate}_C{secrets.token_hex(2).upper()}"
+                c.login_code = c_code
+                if c.leader_id:
+                    cleader = await session.get(User, c.leader_id)
+                    if cleader:
+                        cleader.login_code = c_code
+
+        await session.commit()
+        await session.refresh(senior_cell)
+
+        return SeniorCellResponse(
+            id=str(senior_cell.id),
+            name=senior_cell.name,
+            fellowship_id=str(senior_cell.fellowship_id),
+            login_code=senior_cell.login_code,
+            created_at=senior_cell.created_at,
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        await session.rollback()
+        logger.error(f"Senior cell regenerate failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to regenerate senior cell code")
+
+
+@router.patch("/admin/cells/{cell_id}/regenerate-code", response_model=CellResponse)
+async def regenerate_cell_code(
+    cell_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Regenerate the cell login code."""
+    check_fellowship_pastor(current_user)
+
+    cell = await AdminService.get_cell_by_id(session, cell_id)
+    if not cell:
+        raise HTTPException(status_code=404, detail="Cell not found")
+    await ensure_cell_access(session, current_user, cell_id)
+
+    try:
+        senior_cell = await AdminService.get_senior_cell_by_id(session, cell.senior_cell_id)
+        prefix = senior_cell.login_code if senior_cell and senior_cell.login_code else f"C{secrets.token_hex(2).upper()}"
+
+        for _ in range(10):
+            candidate = f"{prefix}_C{secrets.token_hex(2).upper()}"
+            res = await session.execute(select(Cell).where(Cell.login_code == candidate))
+            if not res.scalars().first():
+                break
+        else:
+            raise HTTPException(status_code=500, detail="Failed to generate unique cell code")
+
+        cell.login_code = candidate
+        if cell.leader_id:
+            leader = await session.get(User, cell.leader_id)
+            if leader:
+                leader.login_code = candidate
+
+        await session.commit()
+        await session.refresh(cell)
+
+        return CellResponse(
+            id=str(cell.id),
+            name=cell.name,
+            senior_cell_id=str(cell.senior_cell_id),
+            default_meeting_day=cell.default_meeting_day,
+            meeting_time=cell.meeting_time.isoformat() if cell.meeting_time else None,
+            login_code=cell.login_code,
+            created_at=cell.created_at,
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        await session.rollback()
+        logger.error(f"Cell regenerate failed: {str(e)}")
+        raise HTTPException(status_code=500, detail="Failed to regenerate cell code")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

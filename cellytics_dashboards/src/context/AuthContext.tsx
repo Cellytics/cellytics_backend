@@ -71,13 +71,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Saves token and user to localStorage
    * Updates context state
    */
-  const login = async (phone: string, pin: string) => {
+  const login = async (code: string, pin: string) => {
     setIsLoading(true);
     setError(null);
 
     try {
       const response = await apiClient.post<LoginResponse>(AUTH_ENDPOINTS.login, {
-        phone,
+        code,
         pin,
       } satisfies LoginRequest);
 

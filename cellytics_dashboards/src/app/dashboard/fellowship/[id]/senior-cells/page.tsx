@@ -6,6 +6,7 @@ import { useParams } from 'next/navigation';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Button } from '@/components/Button';
+import CreateSeniorCellModal from '@/components/CreateSeniorCellModal';
 import { useAuth } from '@/context/AuthContext';
 import { API_BASE_URL } from '@/lib/api';
 import { AUTH_TOKEN_KEY } from '@/utils/constants';
@@ -76,17 +77,38 @@ function SeniorCellCard({ cell, fellowshipId }: { cell: SeniorCellData; fellowsh
         </Button>
       </Link>
     </div>
-  );
-}
 
-export default function SeniorCellsPage() {
-  const { isLoading: authLoading } = useAuth();
-  const params = useParams();
+      <div className="mt-4 grid grid-cols-2 gap-2">
+        <Link href={`/dashboard/fellowship/${fellowshipId}/senior-cells/${cell.id}`}>
+          <Button variant="secondary" className="w-full text-sm">View Details</Button>
+        </Link>
+        <Button
+          variant="secondary"
+          className="w-full text-sm"
+          onClick={async () => {
+            const cascade = window.confirm('Also regenerate child cell codes? Click OK to cascade.');
+            const token = localStorage.getItem(AUTH_TOKEN_KEY);
+            try {
+              const resp = await fetch(`${API_BASE_URL}/api/admin/senior-cells/${cell.id}/regenerate-code?cascade=${cascade}`, { method: 'PATCH', headers: { 'Authorization': `Bearer ${token}` } });
+              if (!resp.ok) throw new Error('Failed to regenerate senior cell code');
+              const data = await resp.json();
+              alert(`New code: ${data.login_code}`);
+              window.location.reload();
+            } catch (e) {
+              alert(e instanceof Error ? e.message : 'Error');
+            }
+          }}
+        >
+          Regenerate Code
+        </Button>
+      </div>
   const fellowshipId = params?.id as string;
 
   const [data, setData] = useState<SeniorCellsResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [isCreating, setIsCreating] = useState(false);
 
   useEffect(() => {
     if (!fellowshipId) return;
@@ -140,6 +162,9 @@ export default function SeniorCellsPage() {
       <div className="p-5">
         <div className="rounded-lg border border-gray-200 bg-white p-6 text-center">
           <p className="text-slate-500">No senior cells found in this fellowship</p>
+          <div className="mt-4">
+            <Button onClick={() => setShowCreate(true)}>Create Senior Cell</Button>
+          </div>
         </div>
       </div>
     );
@@ -155,6 +180,9 @@ export default function SeniorCellsPage() {
           <div className="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
             <h1 className="font-serif text-2xl font-bold text-navy">{data.fellowship_name} - Senior Cells</h1>
             <p className="mt-1 text-slate-500">Manage and monitor all senior cells in this fellowship</p>
+            <div className="mt-4">
+              <Button onClick={() => setShowCreate(true)}>Create Senior Cell</Button>
+            </div>
           </div>
         </div>
 
@@ -164,6 +192,33 @@ export default function SeniorCellsPage() {
           ))}
         </div>
       </div>
+      <CreateSeniorCellModal
+        isOpen={showCreate}
+        onClose={() => setShowCreate(false)}
+        onSubmit={async (name: string, leader_phone?: string) => {
+          if (!fellowshipId) throw new Error('Missing fellowship');
+          setIsCreating(true);
+          try {
+            const response = await fetch(`${API_BASE_URL}/api/admin/senior-cells`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ name, fellowship_id: fellowshipId, leader_phone }),
+            });
+            if (!response.ok) {
+              const text = await response.text();
+              throw new Error(text || 'Failed to create senior cell');
+            }
+            const result = await response.json();
+            await (async () => {
+              setData((prev) => prev ? { ...prev, senior_cells: [...prev.senior_cells, { id: result.id, name: result.name, leader_name: null, total_cells: 0, cells_reported: 0, submission_rate: 0, total_attendance: 0, total_souls_won: 0, total_finances: 0 } ] } : prev);
+            })();
+            return result;
+          } finally {
+            setIsCreating(false);
+          }
+        }}
+        isLoading={isCreating}
+      />
     </div>
   );
 }

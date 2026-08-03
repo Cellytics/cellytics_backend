@@ -19,17 +19,90 @@ async def login(
     request: LoginRequest,
     session: AsyncSession = Depends(get_session)
 ):
-    """Login with phone and PIN. Returns JWT token + full user context."""
+    """Login with unit `code` and PIN. Returns JWT token + full user context."""
     try:
-        logger.info(f"Login attempt for phone: {request.phone}")
+        code = request.code.strip()
+        logger.info(f"Login attempt for code: {code}")
 
+        # 1) Direct user login_code (explicit per-user)
         result = await session.execute(
             select(User).where(
-                User.phone == request.phone,
+                User.login_code == code,
                 User.is_active == True
             )
         )
         user = result.scalar_one_or_none()
+
+        # 2) Try unit-level codes: Cell -> SeniorCell -> Fellowship -> Zone
+        if not user:
+            # Cell
+            cell_res = await session.execute(select(Cell).where(Cell.login_code == code))
+            cell = cell_res.scalar_one_or_none()
+            if cell:
+                ures = await session.execute(
+                    select(User).where(
+                        User.cell_id == cell.id,
+                        User.role == 'cell_leader',
+                        User.is_active == True
+                    )
+                )
+                user = ures.scalar_one_or_none()
+
+        if not user:
+            sc_res = await session.execute(select(SeniorCell).where(SeniorCell.login_code == code))
+            sc = sc_res.scalar_one_or_none()
+            if sc:
+                ures = await session.execute(
+                    select(User).where(
+                        User.senior_cell_id == sc.id,
+                        User.role == 'senior_cell_leader',
+                        User.is_active == True
+                    )
+                )
+                user = ures.scalar_one_or_none()
+
+        if not user:
+            f_res = await session.execute(select(Fellowship).where(Fellowship.login_code == code))
+            f = f_res.scalar_one_or_none()
+            if f:
+                ures = await session.execute(
+                    select(User).where(
+                        User.fellowship_id == f.id,
+                        User.role == 'fellowship_pastor',
+                        User.is_active == True
+                    )
+                )
+                user = ures.scalar_one_or_none()
+
+        if not user:
+            z_res = await session.execute(select(Zone).where(Zone.login_code == code))
+            z = z_res.scalar_one_or_none()
+            if z:
+                # Prefer zonal_admin over zonal_pastor
+                ures = await session.execute(
+                    select(User).where(
+                        User.zone_id == z.id,
+                        User.role == 'zonal_admin',
+                        User.is_active == True
+                    )
+                )
+                user = ures.scalar_one_or_none()
+                if not user:
+                    ures = await session.execute(
+                        select(User).where(
+                            User.zone_id == z.id,
+                            User.role == 'zonal_pastor',
+                            User.is_active == True
+                        )
+                    )
+                    user = ures.scalar_one_or_none()
+
+        if not user:
+            logger.warning(f"User not found for code: {code}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid login code or PIN",
+            )
 
         if not user:
             logger.warning(f"User not found for phone: {request.phone}")
@@ -42,7 +115,7 @@ async def login(
             logger.warning(f"Invalid PIN for user: {user.name}")
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid phone number or PIN",
+                detail="Invalid login code or PIN",
             )
 
         # ── Resolve display names for all scope levels ──────────────────────
@@ -92,6 +165,7 @@ async def login(
             user={
                 "id": str(user.id),
                 "phone": user.phone,
+                "code": user.login_code,
                 "name": user.name,
                 "role": user.role.value if hasattr(user.role, "value") else str(user.role),
 

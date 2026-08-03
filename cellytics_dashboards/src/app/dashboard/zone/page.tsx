@@ -370,15 +370,16 @@ export default function ZoneDashboard() {
     [periodView]
   );
 
-  const handleCreateFellowship = async (name: string, location?: string) => {
+  const handleCreateFellowship = async (name: string, location?: string, leader_phone?: string) => {
     if (!zoneId) return;
     setIsCreating(true);
     setError(null);
 
     try {
-      await zoneService.createFellowship({ name, location, zone_id: zoneId });
+      const resp = await zoneService.createFellowship({ name, location, zone_id: zoneId, leader_phone });
       setSuccessMessage(`Fellowship "${name}" created successfully.`);
       await loadDashboard();
+      return resp;
     } catch (err) {
       const message = getErrorMessage(err);
       setError(message);
