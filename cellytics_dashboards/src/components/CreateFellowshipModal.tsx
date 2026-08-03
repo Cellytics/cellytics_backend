@@ -13,7 +13,7 @@
  *   />
  */
 
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import { Button } from './Button';
 import { ErrorAlert } from './ErrorAlert';
 
@@ -32,13 +32,13 @@ export function CreateFellowshipModal({
   isLoading = false,
   error,
 }: CreateFellowshipModalProps) {
-  const [formData, setFormData] = useState({ name: '', location: '' });
-    const [formData, setFormData] = useState({ name: '', location: '', leader_phone: '' });
+  const [formData, setFormData] = useState({ name: '', location: '', leader_phone: '' });
+  const [confirmation, setConfirmation] = useState<{ login_code?: string; leader_phone?: string } | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
 
   if (!isOpen) return null;
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setLocalError(null);
 
@@ -53,16 +53,22 @@ export function CreateFellowshipModal({
         formData.location || undefined,
         formData.leader_phone || undefined
       );
-      setFormData({ name: '', location: '' });
-      onClose();
+      setFormData({ name: '', location: '', leader_phone: '' });
+
+      if (result && typeof result === 'object' && 'login_code' in result) {
+        setConfirmation({ login_code: result.login_code, leader_phone: formData.leader_phone || undefined });
+      } else {
+        onClose();
+      }
     } catch (err) {
       setLocalError(err instanceof Error ? err.message : 'Failed to create fellowship');
     }
   };
 
   const handleClose = () => {
-    setFormData({ name: '', location: '' });
+    setFormData({ name: '', location: '', leader_phone: '' });
     setLocalError(null);
+    setConfirmation(null);
     onClose();
   };
 

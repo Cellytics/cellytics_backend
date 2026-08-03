@@ -15,7 +15,7 @@ interface CellStatus {
   cell_id: string;
   cell_name: string;
   senior_cell_name: string;
-  leader_name: string;
+  leader_name: string | null;
   status: string;
   attendance: number;
   souls_won: number;
