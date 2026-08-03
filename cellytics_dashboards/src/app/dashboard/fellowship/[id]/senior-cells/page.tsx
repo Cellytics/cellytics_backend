@@ -2,7 +2,6 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { useParams } from 'next/navigation';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Button } from '@/components/Button';
@@ -14,7 +13,7 @@ import { AUTH_TOKEN_KEY } from '@/utils/constants';
 interface SeniorCellData {
   id: string;
   name: string;
-  leader_name: string;
+  leader_name: string | null;
   total_cells: number;
   cells_reported: number;
   submission_rate: number;
@@ -77,33 +76,12 @@ function SeniorCellCard({ cell, fellowshipId }: { cell: SeniorCellData; fellowsh
         </Button>
       </Link>
     </div>
+  );
+}
 
-      <div className="mt-4 grid grid-cols-2 gap-2">
-        <Link href={`/dashboard/fellowship/${fellowshipId}/senior-cells/${cell.id}`}>
-          <Button variant="secondary" className="w-full text-sm">View Details</Button>
-        </Link>
-        <Button
-          variant="secondary"
-          className="w-full text-sm"
-          onClick={async () => {
-            const cascade = window.confirm('Also regenerate child cell codes? Click OK to cascade.');
-            const token = localStorage.getItem(AUTH_TOKEN_KEY);
-            try {
-              const resp = await fetch(`${API_BASE_URL}/api/admin/senior-cells/${cell.id}/regenerate-code?cascade=${cascade}`, { method: 'PATCH', headers: { 'Authorization': `Bearer ${token}` } });
-              if (!resp.ok) throw new Error('Failed to regenerate senior cell code');
-              const data = await resp.json();
-              alert(`New code: ${data.login_code}`);
-              window.location.reload();
-            } catch (e) {
-              alert(e instanceof Error ? e.message : 'Error');
-            }
-          }}
-        >
-          Regenerate Code
-        </Button>
-      </div>
+export default function SeniorCellsPage({ params }: { params: { id: string } }) {
   const fellowshipId = params?.id as string;
-
+  const { isLoading: authLoading } = useAuth();
   const [data, setData] = useState<SeniorCellsResponse | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);

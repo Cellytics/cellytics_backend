@@ -7,7 +7,8 @@ import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { SuccessAlert } from '@/components/SuccessAlert';
 import { useAuth } from '@/context/AuthContext';
-import { getErrorMessage } from '@/lib/api';
+import { getErrorMessage, API_BASE_URL } from '@/lib/api';
+import { AUTH_TOKEN_KEY } from '@/utils/constants';
 import { zoneService } from '@/lib/zoneService';
 import type { FellowshipSummary, ZoneExecutiveData } from '@/types/zone';
 
