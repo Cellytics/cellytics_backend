@@ -6,6 +6,7 @@ import re
 from typing import AsyncGenerator
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import NullPool
+from sqlalchemy import text
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -64,6 +65,23 @@ async def init_db():
     async with engine.begin() as conn:
         # Tables already created via schema.sql, so nothing needed here
         pass
+
+
+async def ensure_user_preferences_columns():
+    """Ensure the users table has preference columns used by the app."""
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("""
+                ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS preferred_locale VARCHAR(10);
+            """)
+        )
+        await conn.execute(
+            text("""
+                ALTER TABLE users
+                ADD COLUMN IF NOT EXISTS preferred_currency VARCHAR(10);
+            """)
+        )
 
 
 async def close_db():
