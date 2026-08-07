@@ -165,6 +165,9 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
     last_login = Column(DateTime(timezone=True), nullable=True)
     login_code = Column(String(50), nullable=True, unique=True)
+    # User preferences
+    preferred_locale = Column(String(10), nullable=True)
+    preferred_currency = Column(String(10), nullable=True)
 
     __table_args__ = (
         CheckConstraint(
