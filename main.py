@@ -13,6 +13,7 @@ from database import close_db
 
 # Import routers
 from routers import auth, admin, reports, dashboards, notifications, uploads
+from routers import users
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # SETUP
@@ -150,6 +151,7 @@ app.include_router(reports.router, prefix="/api", tags=["Reports"])
 app.include_router(dashboards.router, prefix="/api", tags=["Dashboards"])
 app.include_router(notifications.router, prefix="/api", tags=["Notifications"])
 app.include_router(uploads.router, prefix="/api", tags=["Uploads"])
+app.include_router(users.router, prefix="/api", tags=["Users"])
 
 # ═══════════════════════════════════════════════════════════════════════════════
 # That's it! Everything else is in routers/ and services/
