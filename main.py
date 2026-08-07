@@ -9,7 +9,7 @@ from datetime import datetime
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
 
-from database import close_db
+from database import close_db, ensure_user_preferences_columns
 
 # Import routers
 from routers import auth, admin, reports, dashboards, notifications, uploads
@@ -98,6 +98,8 @@ def ping_render_backend():
 @app.on_event("startup")
 async def startup():
     logger.info("🚀 BLW Cell Track API starting...")
+    await ensure_user_preferences_columns()
+    logger.info("✅ Ensured user preference columns exist")
     # Start background scheduler to keep Render backend alive
     if not scheduler.running:
         scheduler.add_job(ping_render_backend, 'interval', minutes=5, id='keep_alive_ping')
