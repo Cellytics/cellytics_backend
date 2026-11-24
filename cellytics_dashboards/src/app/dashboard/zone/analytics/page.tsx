@@ -4,7 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Header } from '@/components/Header';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { ErrorAlert } from '@/components/ErrorAlert';
-import { useAuth } from '@/context/AuthContext';
+import { useActiveZone } from '@/lib/useActiveZone';
 import { getErrorMessage } from '@/lib/api';
 import { zoneService } from '@/lib/zoneService';
 import type { ZoneExecutiveData } from '@/types/zone';
@@ -13,8 +13,7 @@ const formatNumber = (value: number) => value.toLocaleString();
 const formatMoney = (value: number) => `XAF ${Math.round(value).toLocaleString()}`;
 
 export default function ZoneAnalyticsPage() {
-  const { user } = useAuth();
-  const zoneId = user?.zone_id;
+  const { zoneId } = useActiveZone();
   const [data, setData] = useState<ZoneExecutiveData | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -74,7 +73,7 @@ export default function ZoneAnalyticsPage() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden">
-      <Header pageTitle="Analytics" subtitle={data?.dashboard.zone_name || zoneId} />
+      <Header pageTitle="Analytics" subtitle={data?.dashboard.zone_name} />
       <div className="flex-1 overflow-y-auto bg-slate-50 p-8">
         {error && <ErrorAlert message={error} />}
 

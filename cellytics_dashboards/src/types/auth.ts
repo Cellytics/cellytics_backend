@@ -1,23 +1,32 @@
 /**
- * AUTH TYPES
- * 
- * These types define the shape of authentication data.
- * They match what your FastAPI backend returns.
+ * AUTH TYPES — match the FastAPI auth responses.
  */
 
-export type UserRole = 'cell_leader' | 'senior_cell_leader' | 'fellowship_pastor' | 'zonal_admin' | 'system_admin';
+export type UserRole =
+  | 'cell_leader'
+  | 'senior_cell_leader'
+  | 'fellowship_pastor'
+  | 'zonal_pastor'
+  | 'zonal_admin'
+  | 'system_admin';
 
 export interface User {
   id: string;
   phone: string;
-  code?: string;
+  code?: string | null;
   name: string;
   role: UserRole;
-  zone_id?: string;
-  fellowship_id?: string;
-  senior_cell_id?: string;
-  cell_id?: string;
+  zone_id?: string | null;
+  fellowship_id?: string | null;
+  senior_cell_id?: string | null;
+  cell_id?: string | null;
+  zone_name?: string | null;
+  fellowship_name?: string | null;
+  senior_cell_name?: string | null;
+  cell_name?: string | null;
   is_active: boolean;
+  must_change_pin?: boolean;
+  last_login?: string | null;
 }
 
 export interface LoginRequest {
@@ -35,7 +44,9 @@ export interface AuthContextType {
   user: User | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (code: string, pin: string) => Promise<void>;
+  mustChangePin: boolean;
+  login: (code: string, pin: string) => Promise<User>;
+  changePin: (currentPin: string, newPin: string) => Promise<User>;
   logout: () => void;
   error: string | null;
 }

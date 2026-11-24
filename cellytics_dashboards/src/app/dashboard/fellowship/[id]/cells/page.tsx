@@ -1,85 +1,134 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { ErrorAlert } from '@/components/ErrorAlert';
+import { SuccessAlert } from '@/components/SuccessAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Button } from '@/components/Button';
-import CreateCellModal from '@/components/CreateCellModal';
-import { useAuth } from '@/context/AuthContext';
-import { API_BASE_URL } from '@/lib/api';
-import { AUTH_TOKEN_KEY } from '@/utils/constants';
+import CreateUnitModal, { type CreateUnitResult, type CreateUnitValues } from '@/components/CreateUnitModal';
+import { apiClient, getErrorMessage } from '@/lib/api';
+import { currentWeekStart, formatMoney, formatNumber } from '@/utils/format';
+import type { CellResponse, ReportsResponse, SeniorCellResponse, ZoneReport } from '@/types/zone';
 
-interface CellStatus {
-  cell_id: string;
-  cell_name: string;
+type WeekStatus = 'submitted' | 'late' | 'missing';
+
+interface CellRow extends CellResponse {
   senior_cell_name: string;
-  leader_name: string | null;
-  status: string;
-  attendance: number;
-  souls_won: number;
-  finance: number;
+  report?: ZoneReport;
+  weekStatus: WeekStatus;
 }
 
-const formatNumber = (value: number) => value.toLocaleString();
-const formatMoney = (value: number) => `XAF ${Math.round(value).toLocaleString()}`;
-
-function getStatusColor(status: string) {
-  if (status === 'SUBMITTED') return 'bg-green-100 text-green-700';
-  if (status === 'LATE') return 'bg-yellow-100 text-yellow-700';
-  if (status === 'NO_REPORT') return 'bg-red-100 text-red-700';
-  return 'bg-gray-100 text-gray-700';
-}
+const STATUS_STYLE: Record<WeekStatus, string> = {
+  submitted: 'bg-green-100 text-green-700',
+  late: 'bg-yellow-100 text-yellow-700',
+  missing: 'bg-red-100 text-red-700',
+};
+const STATUS_LABEL: Record<WeekStatus, string> = {
+  submitted: 'On time',
+  late: 'Late',
+  missing: 'No report',
+};
 
 export default function CellsPage() {
-  const { isLoading: authLoading } = useAuth();
   const params = useParams();
   const fellowshipId = params?.id as string;
 
-  const [cells, setCells] = useState<CellStatus[]>([]);
+  const [seniorCells, setSeniorCells] = useState<SeniorCellResponse[]>([]);
+  const [rows, setRows] = useState<CellRow[]>([]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [filterStatus, setFilterStatus] = useState<string>('');
+  const [success, setSuccess] = useState<string | null>(null);
+  const [filter, setFilter] = useState<WeekStatus | ''>('');
   const [showCreate, setShowCreate] = useState(false);
-  const [isCreating, setIsCreating] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const weekStart = useMemo(currentWeekStart, []);
+
+  const load = useCallback(async () => {
+    if (!fellowshipId) return;
+    setError(null);
+    try {
+      const [scRes, cellRes, reportRes] = await Promise.all([
+        apiClient.get<SeniorCellResponse[]>('/api/admin/senior-cells', { params: { fellowship_id: fellowshipId } }),
+        apiClient.get<CellResponse[]>('/api/admin/cells', { params: { fellowship_id: fellowshipId } }),
+        apiClient.get<ReportsResponse>('/api/reports', {
+          params: { fellowship_id: fellowshipId, week_start: weekStart, limit: 500 },
+        }),
+      ]);
+      const scNames = new Map(scRes.data.map((sc) => [sc.id, sc.name]));
+      const reportByCell = new Map(reportRes.data.reports.map((r) => [r.cell_id, r]));
+      setSeniorCells(scRes.data);
+      setRows(
+        cellRes.data.map((cell) => {
+          const report = reportByCell.get(cell.id);
+          return {
+            ...cell,
+            senior_cell_name: scNames.get(cell.senior_cell_id) ?? '',
+            report,
+            weekStatus: !report ? 'missing' : report.status === 'late' ? 'late' : 'submitted',
+          };
+        })
+      );
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoading(false);
+    }
+  }, [fellowshipId, weekStart]);
 
   useEffect(() => {
-    if (!fellowshipId) return;
+    load();
+  }, [load]);
 
-    const loadCells = async () => {
-      setIsLoading(true);
-      setError(null);
-      try {
-        // This would normally call a dedicated endpoint
-        // For now, we'll fetch from the dashboard endpoint
-        const response = await fetch(
-          `${API_BASE_URL}/api/dashboards/fellowship/${fellowshipId}?period=week`,
-          {
-            headers: {
-              'Authorization': `Bearer ${localStorage.getItem(AUTH_TOKEN_KEY)}`,
-            },
-          }
-        );
-        if (!response.ok) {
-          throw new Error('Failed to load cells');
-        }
+  const createCell = async (values: CreateUnitValues): Promise<CreateUnitResult> => {
+    try {
+      const { data } = await apiClient.post<CreateUnitResult>('/api/admin/cells', values);
+      await load();
+      return data;
+    } catch (err) {
+      throw new Error(getErrorMessage(err));
+    }
+  };
 
-        await response.json();
-        // Parse cells from the dashboard data
-        // This is a simplified implementation
-        setCells([]);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load cells');
-      } finally {
-        setIsLoading(false);
-      }
-    };
+  const regenerate = async (cell: CellRow) => {
+    if (!window.confirm(`Issue a new login code for ${cell.name}? The old code will stop working immediately.`)) return;
+    setBusyId(cell.id);
+    setError(null);
+    try {
+      const { data } = await apiClient.patch<CellResponse>(`/api/admin/cells/${cell.id}/regenerate-code`);
+      setSuccess(`New login code for ${cell.name}: ${data.login_code}`);
+      await load();
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
 
-    loadCells();
-  }, [fellowshipId]);
+  const nudge = async (cell: CellRow) => {
+    setBusyId(cell.id);
+    setError(null);
+    try {
+      const { data } = await apiClient.post<{ leader_name: string }>(
+        `/api/notifications/send-nudge/${cell.id}`,
+        { message: `Reminder: please submit this week's report for ${cell.name}.` }
+      );
+      setSuccess(`Reminder sent to ${data.leader_name}.`);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setBusyId(null);
+    }
+  };
 
-  if (authLoading || isLoading) {
+  const visible = filter ? rows.filter((r) => r.weekStatus === filter) : rows;
+  const counts = rows.reduce(
+    (acc, r) => ({ ...acc, [r.weekStatus]: acc[r.weekStatus] + 1 }),
+    { submitted: 0, late: 0, missing: 0 } as Record<WeekStatus, number>
+  );
+
+  if (isLoading) {
     return (
       <div className="flex h-screen items-center justify-center">
         <LoadingSpinner />
@@ -90,149 +139,119 @@ export default function CellsPage() {
   return (
     <div className="h-screen overflow-y-auto bg-slate-50">
       <div className="mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:px-7">
-        <div className="mb-5">
-          <Link href={`/dashboard/fellowship/${fellowshipId}`}>
-            <Button variant="secondary" className="mb-4">← Back to Dashboard</Button>
-          </Link>
-          <div className="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
-            <h1 className="font-serif text-2xl font-bold text-navy">All Cells</h1>
-            <p className="mt-1 text-slate-500">View and manage all cells in this fellowship</p>
-            <div className="mt-4">
-              <Button onClick={() => setShowCreate(true)}>Create Cell</Button>
-            </div>
+        <Link href={`/dashboard/fellowship/${fellowshipId}`}>
+          <Button variant="secondary" className="mb-4">← Back to Dashboard</Button>
+        </Link>
+
+        <div className="mb-5 flex flex-wrap items-start justify-between gap-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+          <div>
+            <h1 className="font-serif text-2xl font-bold text-navy">Cells</h1>
+            <p className="mt-1 text-slate-500">
+              Report status for the week of {new Date(`${weekStart}T00:00:00`).toLocaleDateString()}
+            </p>
           </div>
+          <Button onClick={() => setShowCreate(true)} disabled={seniorCells.length === 0}
+            title={seniorCells.length === 0 ? 'Create a senior cell first' : undefined}>
+            Create Cell
+          </Button>
         </div>
 
-        <div className="mb-5 flex gap-2">
-          <button
-            onClick={() => setFilterStatus('')}
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
-              filterStatus === '' 
-                ? 'bg-navy text-white' 
-                : 'border border-gray-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            All Cells
-          </button>
-          <button
-            onClick={() => setFilterStatus('SUBMITTED')}
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
-              filterStatus === 'SUBMITTED' 
-                ? 'bg-green-600 text-white' 
-                : 'border border-gray-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            Submitted
-          </button>
-          <button
-            onClick={() => setFilterStatus('NO_REPORT')}
-            className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
-              filterStatus === 'NO_REPORT' 
-                ? 'bg-red-600 text-white' 
-                : 'border border-gray-200 bg-white text-slate-700 hover:bg-slate-50'
-            }`}
-          >
-            No Report
-          </button>
+        {success && <SuccessAlert message={success} onClose={() => setSuccess(null)} />}
+        {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
+
+        <div className="mb-5 flex flex-wrap gap-2">
+          {([['', `All (${rows.length})`], ['submitted', `On time (${counts.submitted})`],
+            ['late', `Late (${counts.late})`], ['missing', `No report (${counts.missing})`]] as const).map(
+            ([value, label]) => (
+              <button
+                key={value}
+                onClick={() => setFilter(value)}
+                className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
+                  filter === value ? 'bg-navy text-white' : 'border border-gray-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                {label}
+              </button>
+            )
+          )}
         </div>
 
-        {error && <ErrorAlert message={error} />}
-
-        {cells.length === 0 ? (
-          <div className="rounded-lg border border-gray-200 bg-white p-6 text-center">
-            <p className="text-slate-500">No cells found</p>
+        {visible.length === 0 ? (
+          <div className="rounded-lg border border-gray-200 bg-white p-6 text-center text-slate-500">
+            {rows.length === 0
+              ? seniorCells.length === 0
+                ? 'No senior cells yet. Create a senior cell first, then add cells to it.'
+                : 'No cells yet.'
+              : 'No cells match this filter.'}
           </div>
         ) : (
-          <div className="rounded-lg border border-gray-200 bg-white shadow-sm">
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
-                  <tr>
-                    <th className="px-6 py-3">Cell</th>
-                    <th className="px-6 py-3">Senior Cell</th>
-                    <th className="px-6 py-3">Leader</th>
-                    <th className="px-6 py-3">Status</th>
-                    <th className="px-6 py-3">Attendance</th>
-                    <th className="px-6 py-3">Souls Won</th>
-                    <th className="px-6 py-3">Collections</th>
-                    <th className="px-6 py-3">Action</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {cells.map((cell) => (
-                    <tr key={cell.cell_id} className="hover:bg-slate-50">
-                      <td className="px-6 py-4 font-semibold text-slate-900">{cell.cell_name}</td>
-                      <td className="px-6 py-4 text-slate-700">{cell.senior_cell_name}</td>
-                      <td className="px-6 py-4 text-slate-700">{cell.leader_name}</td>
-                      <td className="px-6 py-4">
-                        <span className={`rounded-full px-3 py-1 text-xs font-bold ${getStatusColor(cell.status)}`}>
-                          {cell.status}
-                        </span>
-                      </td>
-                      <td className="px-6 py-4 text-slate-700">{formatNumber(cell.attendance)}</td>
-                      <td className="px-6 py-4 text-slate-700">{formatNumber(cell.souls_won)}</td>
-                      <td className="px-6 py-4 text-slate-700">{formatMoney(cell.finance)}</td>
-                      <td className="px-6 py-4">
-                        <div className="flex gap-2">
-                          <Link href={`/dashboard/fellowship/${fellowshipId}/cells/${cell.cell_id}`} className="text-sm font-semibold text-navy hover:text-gold">View Report</Link>
-                          <button
-                            className="text-sm text-slate-600 hover:text-navy"
-                            onClick={async () => {
-                              if (!confirm('Regenerate cell login code?')) return;
-                              const token = localStorage.getItem(AUTH_TOKEN_KEY);
-                              try {
-                                const resp = await fetch(`${API_BASE_URL}/api/admin/cells/${cell.cell_id}/regenerate-code`, { method: 'PATCH', headers: { 'Authorization': `Bearer ${token}` } });
-                                if (!resp.ok) throw new Error('Failed to regenerate');
-                                const data = await resp.json();
-                                alert(`New code: ${data.login_code}`);
-                                window.location.reload();
-                              } catch (e) {
-                                alert(e instanceof Error ? e.message : 'Error');
-                              }
-                            }}
-                          >
-                            Regenerate
+          <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+            <table className="w-full text-left text-sm">
+              <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
+                <tr>
+                  <th className="px-4 py-3">Cell</th>
+                  <th className="px-4 py-3">Senior cell</th>
+                  <th className="px-4 py-3">Leader</th>
+                  <th className="px-4 py-3">Login code</th>
+                  <th className="px-4 py-3">Meets</th>
+                  <th className="px-4 py-3">This week</th>
+                  <th className="px-4 py-3 text-right">Attendance</th>
+                  <th className="px-4 py-3 text-right">Souls won</th>
+                  <th className="px-4 py-3 text-right">Collections</th>
+                  <th className="px-4 py-3">Actions</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {visible.map((cell) => (
+                  <tr key={cell.id} className="hover:bg-slate-50">
+                    <td className="px-4 py-3 font-semibold text-slate-900">{cell.name}</td>
+                    <td className="px-4 py-3 text-slate-700">{cell.senior_cell_name}</td>
+                    <td className="px-4 py-3 text-slate-700">{cell.leader_name || <span className="text-slate-400">Unassigned</span>}</td>
+                    <td className="px-4 py-3 font-mono text-slate-700">{cell.login_code || '—'}</td>
+                    <td className="px-4 py-3 capitalize text-slate-700">
+                      {cell.default_meeting_day}{cell.meeting_time ? ` ${cell.meeting_time}` : ''}
+                    </td>
+                    <td className="px-4 py-3">
+                      <span className={`rounded-full px-3 py-1 text-xs font-bold ${STATUS_STYLE[cell.weekStatus]}`}>
+                        {STATUS_LABEL[cell.weekStatus]}
+                      </span>
+                    </td>
+                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatNumber(cell.report.total_attendance) : '—'}</td>
+                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatNumber(cell.report.souls_won) : '—'}</td>
+                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatMoney(cell.report.finance_total) : '—'}</td>
+                    <td className="px-4 py-3">
+                      <div className="flex flex-wrap gap-3">
+                        {cell.report ? (
+                          <Link href={`/dashboard/fellowship/${fellowshipId}/reports/${cell.report.id}`}
+                            className="font-semibold text-navy hover:text-gold">
+                            View report
+                          </Link>
+                        ) : (
+                          <button onClick={() => nudge(cell)} disabled={busyId === cell.id}
+                            className="font-semibold text-navy hover:text-gold disabled:opacity-50">
+                            Send reminder
                           </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                        )}
+                        <button onClick={() => regenerate(cell)} disabled={busyId === cell.id}
+                          className="text-slate-600 hover:text-navy disabled:opacity-50">
+                          New code
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         )}
       </div>
-      <CreateCellModal
+
+      <CreateUnitModal
+        kind="cell"
         isOpen={showCreate}
         onClose={() => setShowCreate(false)}
-        onSubmit={async (name: string, leader_phone?: string) => {
-          // For cell creation we need a senior_cell_id; for now, create under first senior cell if available
-          setIsCreating(true);
-          try {
-            // fetch senior cells for this fellowship to find a parent
-            const scResp = await fetch(`${API_BASE_URL}/api/admin/senior-cells?fellowship_id=${fellowshipId}`);
-            if (!scResp.ok) throw new Error('Failed to fetch senior cells');
-            const scList = await scResp.json();
-            if (!scList || scList.length === 0) throw new Error('No senior cells available; create a senior cell first');
-            const seniorCellId = scList[0].id;
-            const response = await fetch(`${API_BASE_URL}/api/admin/cells`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name, senior_cell_id: seniorCellId, leader_phone }),
-            });
-            if (!response.ok) {
-              const text = await response.text();
-              throw new Error(text || 'Failed to create cell');
-            }
-            const result = await response.json();
-            setCells((prev) => [...prev, { cell_id: result.id, cell_name: result.name, senior_cell_name: '', leader_name: null, status: '', attendance: 0, souls_won: 0, finance: 0 }]);
-            return result;
-          } finally {
-            setIsCreating(false);
-          }
-        }}
-        isLoading={isCreating}
+        onSubmit={createCell}
+        seniorCells={seniorCells}
       />
     </div>
   );

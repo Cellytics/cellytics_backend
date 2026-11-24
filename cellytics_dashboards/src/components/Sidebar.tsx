@@ -4,6 +4,7 @@ import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { ReactNode } from 'react';
 import { useAuth } from '@/context/AuthContext';
+import { useActiveZone } from '@/lib/useActiveZone';
 
 interface SidebarProps {
   children: ReactNode;
@@ -17,6 +18,7 @@ interface SidebarItemProps {
 
 function SidebarRoot({ children }: SidebarProps) {
   const { user, logout } = useAuth();
+  const { zones, zoneId, canSwitch, setZoneId } = useActiveZone();
   const router = useRouter();
 
   const handleLogout = () => {
@@ -41,16 +43,29 @@ function SidebarRoot({ children }: SidebarProps) {
           <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-gold">
             {user.role.split('_').join(' ')}
           </p>
+          {canSwitch && zones.length > 0 && (
+            <label className="mt-3 block text-xs text-slate-300">
+              Viewing zone
+              <select
+                value={zoneId ?? ''}
+                onChange={(e) => setZoneId(e.target.value)}
+                className="mt-1 w-full rounded border-0 bg-white/90 px-2 py-1 text-sm text-navy"
+              >
+                {zones.map((z) => (
+                  <option key={z.id} value={z.id}>{z.name}</option>
+                ))}
+              </select>
+            </label>
+          )}
         </div>
       )}
 
       <nav className="mt-4 flex-1 space-y-1 px-2">{children}</nav>
 
       <div className="space-y-3 border-t border-white/10 px-4 py-5">
-        <button className="w-full rounded-full bg-gold px-4 py-3 text-sm font-semibold text-navy shadow">
-          Generate Report
-        </button>
-        <button className="block text-sm text-slate-200 hover:text-white">Support</button>
+        <Link href="/change-pin" className="block text-sm text-slate-200 hover:text-white">
+          Change PIN
+        </Link>
         <button onClick={handleLogout} className="block text-sm font-semibold text-red-300 hover:text-red-200">
           Sign Out
         </button>
@@ -61,7 +76,9 @@ function SidebarRoot({ children }: SidebarProps) {
 
 function SidebarItem({ href, children, icon }: SidebarItemProps) {
   const pathname = usePathname();
-  const isActive = href === '/dashboard/zone' ? pathname === href : pathname.startsWith(href);
+  // Section roots (zone overview, fellowship overview) only highlight on an exact match
+  const exact = href === '/dashboard/zone' || /^\/dashboard\/fellowship\/[^/]+$/.test(href);
+  const isActive = exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
 
   return (
     <Link

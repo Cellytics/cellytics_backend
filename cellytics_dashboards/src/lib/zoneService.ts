@@ -1,4 +1,5 @@
 import { apiClient } from '@/lib/api';
+import { currentWeekStart } from '@/utils/format';
 import type {
   CellResponse,
   CreateFellowshipRequest,
@@ -37,7 +38,8 @@ const normalizeFellowship = (fellowship: FellowshipLike): FellowshipCard => ({
   submission_rate: toNumber(fellowship.submission_rate),
   total_attendance: toNumber(fellowship.total_attendance),
   souls_won: toNumber(fellowship.souls_won),
-  pastor_name: fellowship.pastor_name,
+  pastor_name: fellowship.pastor_name ?? undefined,
+  login_code: fellowship.login_code ?? null,
   created_at: fellowship.created_at,
 });
 
@@ -81,6 +83,20 @@ const normalizeDashboard = (
   };
 };
 
+const PAGE_SIZE = 500;
+
+/** Every report in the caller's scope (optionally filtered), across all pages. */
+const fetchAllReports = async (params: Record<string, string> = {}): Promise<ZoneReport[]> => {
+  const all: ZoneReport[] = [];
+  for (let offset = 0; ; offset += PAGE_SIZE) {
+    const { data } = await apiClient.get<ReportsResponse>('/api/reports', {
+      params: { ...params, limit: PAGE_SIZE, offset },
+    });
+    all.push(...(data.reports || []));
+    if ((data.reports || []).length < PAGE_SIZE) return all;
+  }
+};
+
 export const zoneService = {
   getZoneDashboard: async (zoneId: string): Promise<ZoneDashboardResponse> => {
     const [dashboardResponse, fellowshipsResponse] = await Promise.all([
@@ -120,10 +136,8 @@ export const zoneService = {
     return response.data.map(normalizeFellowship);
   },
 
-  getZoneReports: async (): Promise<ZoneReport[]> => {
-    const response = await apiClient.get<ReportsResponse>('/api/reports');
-    return response.data.reports || [];
-  },
+  getZoneReports: async (zoneId?: string): Promise<ZoneReport[]> =>
+    fetchAllReports(zoneId ? { zone_id: zoneId } : {}),
 
   getZoneUsers: async (zoneId: string): Promise<ZoneUser[]> => {
     const response = await apiClient.get<ZoneUser[]>('/api/admin/users', {
@@ -138,15 +152,16 @@ export const zoneService = {
       apiClient.get<FellowshipResponse[]>('/api/admin/fellowships', {
         params: { zone_id: zoneId },
       }),
-      apiClient.get<ReportsResponse>('/api/reports'),
+      fetchAllReports({ zone_id: zoneId }),
       apiClient
         .get<ZoneUser[]>('/api/admin/users', { params: { zone_id: zoneId } })
         .catch(() => ({ data: [] as ZoneUser[] })),
     ]);
 
     const fellowships = fellowshipsResponse.data;
-    const reports = reportsResponse.data.reports || [];
+    const reports = reportsResponse;
     const users = usersResponse.data;
+    const weekStart = currentWeekStart();
 
     const seniorCellGroups = await Promise.all(
       fellowships.map(async (fellowship) => {
@@ -157,18 +172,20 @@ export const zoneService = {
       })
     );
 
-    const allSeniorCells = seniorCellGroups.flatMap((group) => group.seniorCells);
-    const cellGroups = await Promise.all(
-      allSeniorCells.map(async (seniorCell) => {
+    // One request per fellowship (not per senior cell)
+    const cellLists = await Promise.all(
+      fellowships.map(async (fellowship) => {
         const response = await apiClient.get<CellResponse[]>('/api/admin/cells', {
-          params: { senior_cell_id: seniorCell.id },
+          params: { fellowship_id: fellowship.id },
         });
-        return { seniorCellId: seniorCell.id, cells: response.data };
+        return response.data;
       })
     );
 
     const cellsBySeniorCell = new Map<string, CellResponse[]>();
-    cellGroups.forEach((group) => cellsBySeniorCell.set(group.seniorCellId, group.cells));
+    cellLists.flat().forEach((cell) => {
+      cellsBySeniorCell.set(cell.senior_cell_id, [...(cellsBySeniorCell.get(cell.senior_cell_id) || []), cell]);
+    });
 
     const reportsByCell = new Map<string, ZoneReport[]>();
     reports.forEach((report) => {
@@ -189,6 +206,7 @@ export const zoneService = {
           const cellReports = reportsByCell.get(cell.id) || [];
           return {
             ...cell,
+            reported_this_week: cellReports.some((report) => report.week_start_date === weekStart),
             reports_submitted: cellReports.length,
             total_attendance: cellReports.reduce((sum, report) => sum + toNumber(report.total_attendance), 0),
             total_first_timers: cellReports.reduce((sum, report) => sum + toNumber(report.first_timers), 0),
@@ -199,26 +217,30 @@ export const zoneService = {
         });
 
         const reportsSubmitted = summarizedCells.reduce((sum, cell) => sum + cell.reports_submitted, 0);
+        const reportedThisWeek = summarizedCells.filter((cell) => cell.reported_this_week).length;
         const totalCells = summarizedCells.length;
 
         return {
           id: seniorCell.id,
           name: seniorCell.name,
           leader_name: seniorCell.leader_name,
+          login_code: seniorCell.login_code,
           total_cells: totalCells,
+          cells_reported_this_week: reportedThisWeek,
           reports_submitted: reportsSubmitted,
           total_attendance: summarizedCells.reduce((sum, cell) => sum + cell.total_attendance, 0),
           total_first_timers: summarizedCells.reduce((sum, cell) => sum + cell.total_first_timers, 0),
           total_filled_holy_ghost: summarizedCells.reduce((sum, cell) => sum + cell.total_filled_holy_ghost, 0),
           total_souls_won: summarizedCells.reduce((sum, cell) => sum + cell.total_souls_won, 0),
           total_finances: summarizedCells.reduce((sum, cell) => sum + cell.total_finances, 0),
-          submission_rate: totalCells > 0 ? Math.round((reportsSubmitted / totalCells) * 100) : 0,
+          submission_rate: totalCells > 0 ? Math.round((reportedThisWeek / totalCells) * 100) : 0,
           cells: summarizedCells,
         };
       });
 
       const cellsCount = seniorCellSummaries.reduce((sum, seniorCell) => sum + seniorCell.total_cells, 0);
       const reportsSubmitted = seniorCellSummaries.reduce((sum, seniorCell) => sum + seniorCell.reports_submitted, 0);
+      const reportedThisWeek = seniorCellSummaries.reduce((sum, seniorCell) => sum + seniorCell.cells_reported_this_week, 0);
       const totalAttendance = seniorCellSummaries.reduce((sum, seniorCell) => sum + seniorCell.total_attendance, 0);
       const totalFirstTimers = seniorCellSummaries.reduce((sum, seniorCell) => sum + seniorCell.total_first_timers, 0);
       const totalFilledHolyGhost = seniorCellSummaries.reduce((sum, seniorCell) => sum + seniorCell.total_filled_holy_ghost, 0);
@@ -231,9 +253,9 @@ export const zoneService = {
         pastor_phone: pastor?.phone,
         senior_cells_count: seniorCellSummaries.length,
         cells_count: cellsCount,
-        cells_reported: reportsSubmitted,
+        cells_reported: reportedThisWeek,
         reports_submitted: reportsSubmitted,
-        submission_rate: cellsCount > 0 ? Math.round((reportsSubmitted / cellsCount) * 100) : 0,
+        submission_rate: cellsCount > 0 ? Math.round((reportedThisWeek / cellsCount) * 100) : 0,
         total_attendance: totalAttendance,
         souls_won: totalSoulsWon,
         total_finances: totalFinances,

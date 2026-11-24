@@ -11,45 +11,44 @@ export default function DashboardLayout({
 }: {
   children: React.ReactNode;
 }) {
-  const { isAuthenticated, isLoading, user } = useAuth();
+  const { isAuthenticated, isLoading, mustChangePin, user } = useAuth();
   const router = useRouter();
 
   useEffect(() => {
-    if (!isLoading && !isAuthenticated) {
-      router.push('/login');
-    }
-  }, [isAuthenticated, isLoading, router]);
+    if (isLoading) return;
+    if (!isAuthenticated) router.replace('/login');
+    else if (mustChangePin) router.replace('/change-pin');
+  }, [isAuthenticated, isLoading, mustChangePin, router]);
 
   if (isLoading) {
     return <LoadingSpinner />;
   }
 
-  if (!isAuthenticated) {
+  if (!isAuthenticated || mustChangePin) {
     return null;
   }
+
+  const isZoneUser = user?.role === 'zonal_admin' || user?.role === 'zonal_pastor' || user?.role === 'system_admin';
+  const canManageUsers = user?.role === 'zonal_admin' || user?.role === 'system_admin';
 
   return (
     <div className="flex h-screen bg-gray-50">
       <Sidebar>
-        {user?.role === 'cell_leader' && (
-          <Sidebar.Item href="/dashboard/cell-leader" icon="CL">
-            My Cell
-          </Sidebar.Item>
+        {user?.role === 'fellowship_pastor' && user.fellowship_id && (
+          <>
+            <Sidebar.Item href={`/dashboard/fellowship/${user.fellowship_id}`} icon="FP">
+              Fellowship
+            </Sidebar.Item>
+            <Sidebar.Item href={`/dashboard/fellowship/${user.fellowship_id}/senior-cells`} icon="SC">
+              Senior Cells
+            </Sidebar.Item>
+            <Sidebar.Item href={`/dashboard/fellowship/${user.fellowship_id}/cells`} icon="C">
+              Cells
+            </Sidebar.Item>
+          </>
         )}
 
-        {user?.role === 'senior_cell_leader' && (
-          <Sidebar.Item href="/dashboard/senior-cell" icon="SC">
-            Senior Cell
-          </Sidebar.Item>
-        )}
-
-        {user?.role === 'fellowship_pastor' && (
-          <Sidebar.Item href="/dashboard/fellowship" icon="FP">
-            Fellowship
-          </Sidebar.Item>
-        )}
-
-        {user?.role === 'zonal_admin' && (
+        {isZoneUser && (
           <>
             <Sidebar.Item href="/dashboard/zone" icon="Z">
               Zone Overview
@@ -63,9 +62,11 @@ export default function DashboardLayout({
             <Sidebar.Item href="/dashboard/zone/analytics" icon="A">
               Analytics
             </Sidebar.Item>
-            <Sidebar.Item href="/dashboard/zone/users" icon="U">
-              Users
-            </Sidebar.Item>
+            {canManageUsers && (
+              <Sidebar.Item href="/dashboard/zone/users" icon="U">
+                Users
+              </Sidebar.Item>
+            )}
           </>
         )}
 

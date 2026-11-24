@@ -6,9 +6,9 @@ import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { SuccessAlert } from '@/components/SuccessAlert';
 import { Button } from '@/components/Button';
-import { useAuth } from '@/context/AuthContext';
+import { useActiveZone } from '@/lib/useActiveZone';
 import { zoneService } from '@/lib/zoneService';
-import { getErrorMessage } from '@/lib/api';
+import { downloadFile, getErrorMessage } from '@/lib/api';
 import type { FellowshipSummary, ZoneExecutiveData } from '@/types/zone';
 
 const formatNumber = (value: number) => value.toLocaleString();
@@ -84,8 +84,7 @@ function aggregateWeek(data: ZoneExecutiveData, week: string): WeekAggregate {
 }
 
 export default function ReportsPage() {
-  const { user } = useAuth();
-  const zoneId = user?.zone_id;
+  const { zoneId } = useActiveZone();
   const [data, setData] = useState<ZoneExecutiveData | null>(null);
   const [selectedWeek, setSelectedWeek] = useState('');
   const [expandedFellowshipId, setExpandedFellowshipId] = useState<string | null>(null);
@@ -134,7 +133,7 @@ export default function ReportsPage() {
     const next = [...validatedWeeks, selectedWeek];
     setValidatedWeeks(next);
     localStorage.setItem(`zone-validations-${zoneId}`, JSON.stringify(next));
-    setSuccess(`Week of ${new Date(selectedWeek).toLocaleDateString()} validated for zone review.`);
+    setSuccess(`Week of ${new Date(`${selectedWeek}T00:00:00`).toLocaleDateString()} marked as reviewed on this device.`);
   };
 
   if (isLoading) {
@@ -150,7 +149,7 @@ export default function ReportsPage() {
 
   return (
     <div className="flex h-screen flex-col overflow-hidden">
-      <Header pageTitle="Aggregate Reports" subtitle={data?.dashboard.zone_name || zoneId} />
+      <Header pageTitle="Aggregate Reports" subtitle={data?.dashboard.zone_name} />
       <div className="flex-1 overflow-y-auto bg-slate-50 p-8">
         {error && <ErrorAlert message={error} />}
         {success && <SuccessAlert message={success} onClose={() => setSuccess(null)} />}
@@ -165,14 +164,37 @@ export default function ReportsPage() {
             >
               {weeks.map((week) => (
                 <option key={week} value={week}>
-                  Week of {new Date(week).toLocaleDateString()}
+                  Week of {new Date(`${week}T00:00:00`).toLocaleDateString()}
                 </option>
               ))}
             </select>
           </div>
-          <Button onClick={validateWeek} disabled={!selectedWeek || validatedWeeks.includes(selectedWeek)}>
-            {validatedWeeks.includes(selectedWeek) ? 'Validated' : 'Validate Week'}
-          </Button>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              disabled={!selectedWeek}
+              onClick={async () => {
+                try {
+                  await downloadFile(
+                    '/api/reports/export.csv',
+                    { zone_id: zoneId ?? undefined, week_start: selectedWeek },
+                    `zone-reports-${selectedWeek}.csv`
+                  );
+                } catch (err) {
+                  setError(getErrorMessage(err));
+                }
+              }}
+            >
+              Export CSV
+            </Button>
+            <Button
+              onClick={validateWeek}
+              disabled={!selectedWeek || validatedWeeks.includes(selectedWeek)}
+              title="Marks the week as reviewed on this device only"
+            >
+              {validatedWeeks.includes(selectedWeek) ? 'Reviewed (this device)' : 'Mark reviewed'}
+            </Button>
+          </div>
         </div>
 
         {aggregate ? (

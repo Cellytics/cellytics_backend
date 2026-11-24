@@ -1,94 +1,128 @@
 /**
  * API CLIENT
- * 
- * This file sets up Axios with:
- * 1. Base URL pointing to your FastAPI backend
- * 2. Request interceptor to attach JWT token
- * 3. Response interceptor for error handling
- * 
- * Think of this as a "smart HTTP wrapper" that knows about auth.
- * Every API call made through this client automatically includes the token.
+ *
+ * One axios instance for every backend call. It:
+ *  - attaches the JWT from localStorage,
+ *  - signs the user out when the token is rejected (401),
+ *  - sends users who still have an admin-issued PIN to /change-pin (403 PIN_CHANGE_REQUIRED),
+ *  - turns FastAPI error payloads into readable messages.
+ *
+ * Never call `fetch` directly for backend requests; use `apiClient`.
  */
 
 import axios, { AxiosError } from 'axios';
-import { API_BASE_URL, AUTH_TOKEN_KEY } from '@/utils/constants';
-import type { ApiError } from '@/types/api';
+import { API_BASE_URL, AUTH_TOKEN_KEY, USER_KEY } from '@/utils/constants';
 
-// Export API_BASE_URL for use in components
 export { API_BASE_URL };
 
-// Create axios instance with base URL
+export const PIN_CHANGE_REQUIRED = 'PIN_CHANGE_REQUIRED';
+export const AUTH_EVENT = 'cellytics:auth';
+
+export type AuthEventDetail = { type: 'expired' } | { type: 'pin-change-required' };
+
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  headers: {
-    'Content-Type': 'application/json',
-  },
+  headers: { 'Content-Type': 'application/json' },
+  timeout: 30_000,
 });
 
-/**
- * REQUEST INTERCEPTOR
- * 
- * Runs BEFORE every request.
- * Attaches the JWT token to the Authorization header.
- */
-apiClient.interceptors.request.use(
-  (config) => {
-    // Get token from localStorage
-    const token = localStorage.getItem(AUTH_TOKEN_KEY);
-    
-    // If token exists, add it to headers
+const emitAuthEvent = (detail: AuthEventDetail) => {
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent<AuthEventDetail>(AUTH_EVENT, { detail }));
+  }
+};
+
+apiClient.interceptors.request.use((config) => {
+  if (typeof window !== 'undefined') {
+    const token = window.localStorage.getItem(AUTH_TOKEN_KEY);
     if (token) {
       config.headers.Authorization = `Bearer ${token}`;
     }
-    
-    return config;
-  },
-  (error) => {
-    return Promise.reject(error);
   }
-);
+  return config;
+});
 
-/**
- * RESPONSE INTERCEPTOR
- * 
- * Runs AFTER every response.
- * Handles errors like 401 (token expired).
- */
 apiClient.interceptors.response.use(
   (response) => response,
-  (error: AxiosError) => {
-    // If we get a 401, token is expired/invalid
-    if (error.response?.status === 401) {
-      // Clear stored auth data
-      localStorage.removeItem(AUTH_TOKEN_KEY);
-      localStorage.removeItem('user');
-      
-      // Redirect to login (you'll implement this in AuthContext)
-      // For now, just reject the error
+  (error: AxiosError<{ detail?: unknown }>) => {
+    const status = error.response?.status;
+    const isLoginCall = error.config?.url?.includes('/api/auth/login');
+
+    if (status === 401 && !isLoginCall) {
+      window.localStorage.removeItem(AUTH_TOKEN_KEY);
+      window.localStorage.removeItem(USER_KEY);
+      emitAuthEvent({ type: 'expired' });
+    } else if (status === 403 && error.response?.data?.detail === PIN_CHANGE_REQUIRED) {
+      emitAuthEvent({ type: 'pin-change-required' });
     }
-    
     return Promise.reject(error);
   }
 );
 
-/**
- * HELPER: Check if error is an API error
- */
-export const isApiError = (error: unknown): error is AxiosError<ApiError> => {
-  return axios.isAxiosError(error);
+export const isApiError = (error: unknown): error is AxiosError<{ detail?: unknown }> =>
+  axios.isAxiosError(error);
+
+/** A user-facing message for any error thrown by apiClient. */
+export const getErrorMessage = (error: unknown): string => {
+  if (!isApiError(error)) {
+    return error instanceof Error ? error.message : 'An unexpected error occurred';
+  }
+  if (!error.response) {
+    return error.code === 'ECONNABORTED'
+      ? 'The server took too long to respond. Please try again.'
+      : 'Cannot reach the server. Check your connection and try again.';
+  }
+
+  const detail = error.response.data?.detail;
+  if (typeof detail === 'string') {
+    if (detail === PIN_CHANGE_REQUIRED) return 'Please choose a new PIN to continue.';
+    return detail;
+  }
+  // FastAPI validation errors: [{loc: [...], msg: "..."}]
+  if (Array.isArray(detail) && detail.length > 0) {
+    return detail
+      .map((d: { loc?: unknown[]; msg?: string }) => {
+        const field = Array.isArray(d.loc) ? d.loc[d.loc.length - 1] : undefined;
+        const msg = (d.msg || 'Invalid value').replace(/^Value error, /, '');
+        return field && field !== 'body' ? `${String(field).replace(/_/g, ' ')}: ${msg}` : msg;
+      })
+      .join('; ');
+  }
+
+  switch (error.response.status) {
+    case 403:
+      return "You don't have permission to do that.";
+    case 404:
+      return 'Not found.';
+    case 429:
+      return 'Too many attempts. Please wait a few minutes and try again.';
+    case 503:
+      return 'This feature is temporarily unavailable.';
+    default:
+      return error.response.status >= 500
+        ? 'Something went wrong on the server. Please try again.'
+        : error.message;
+  }
 };
 
-/**
- * HELPER: Get error message from API error
- */
-export const getErrorMessage = (error: unknown): string => {
-  if (isApiError(error)) {
-    // Try to get detail from FastAPI error response
-    if (error.response?.data?.detail) {
-      return error.response.data.detail;
-    }
-    // Fallback to status text
-    return error.message || 'An error occurred';
-  }
-  return 'An unexpected error occurred';
+/** Download a file (e.g. CSV export) from an authenticated endpoint. */
+export const downloadFile = async (
+  url: string,
+  params: Record<string, string | undefined>,
+  fallbackName: string
+): Promise<void> => {
+  const cleanParams = Object.fromEntries(
+    Object.entries(params).filter(([, v]) => v !== undefined && v !== '')
+  );
+  const response = await apiClient.get<Blob>(url, { params: cleanParams, responseType: 'blob' });
+  const disposition = String(response.headers['content-disposition'] || '');
+  const match = disposition.match(/filename="?([^";]+)"?/);
+  const href = window.URL.createObjectURL(response.data);
+  const link = document.createElement('a');
+  link.href = href;
+  link.download = match?.[1] || fallbackName;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.URL.revokeObjectURL(href);
 };
