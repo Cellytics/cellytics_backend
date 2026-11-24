@@ -1,0 +1,14 @@
+.git
+.env
+.env.*
+venv/
+.venv/
+__pycache__/
+*.pyc
+outputs/
+tests/
+cellytics_ap/
+cellytics_dashboards/
+*.apk
+*.md
+!README.md
