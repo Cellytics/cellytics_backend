@@ -3,26 +3,44 @@ Seed Script for BLW Cell Track Database
 Populates Zone B (Cameroon) with the ACTUAL fellowship / senior cell / cell
 structure as supplied by the zone (see FELLOWSHIP_STRUCTURE below).
 
-Run once: python seed_database.py
+DESTRUCTIVE: drops and recreates every table. For local development only.
+Every seeded user gets PIN 123456 and must change it at first login.
+
+Run (from the repo root, against a LOCAL database):
+    ENVIRONMENT=development python -m scripts.seed_dev_database --drop-everything
+
+Afterwards mark the schema as current for Alembic:
+    alembic stamp head
 """
 
 import asyncio
-from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession, async_sessionmaker
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy import text, select
 from datetime import datetime, date, timedelta
-import os
-from dotenv import load_dotenv
 
-# Import your models
-from database import ASYNC_DATABASE_URL
+from config import get_settings
+from database import engine
 from models import Base, Zone, Fellowship, SeniorCell, Cell, User, CellReport
 from auth import hash_pin
 
-load_dotenv()
-
-# Setup async session
-engine = create_async_engine(ASYNC_DATABASE_URL, echo=False)
 AsyncSessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
+
+
+def _refuse_unless_safe() -> None:
+    settings = get_settings()
+    if settings.environment.lower() not in {"development", "test"}:
+        sys.exit(f"Refusing to seed: ENVIRONMENT={settings.environment!r}. "
+                 "This script drops every table and is for local development only.")
+    if "--drop-everything" not in sys.argv:
+        sys.exit("Refusing to seed without --drop-everything (this deletes ALL data).")
+    host = settings.database_url.split("@")[-1].split("/")[0]
+    if "neon.tech" in host or "render.com" in host:
+        sys.exit(f"Refusing to seed a hosted database ({host}). Use a local database.")
 
 # ═══════════════════════════════════════════════════════════
 # ACTUAL ZONE STRUCTURE (as supplied)
@@ -489,6 +507,7 @@ async def seed_database():
 
 
 if __name__ == "__main__":
+    _refuse_unless_safe()
     asyncio.run(seed_database())
 
 

@@ -1,25 +1,29 @@
-# routers/admin.py - Admin endpoints for setup and management
+# routers/admin.py - Organisation setup (zones -> fellowships -> senior cells ->
+# cells), login codes, and user management.
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
-from datetime import time as time_type
-from uuid import UUID
-from typing import Optional
 import logging
 import secrets
+from datetime import time as time_type
+from typing import Iterable, Optional, Tuple
+from uuid import UUID
 
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import exists, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from auth import generate_pin, hash_pin
 from database import get_session
-from models import User, Zone, Fellowship, SeniorCell, Cell
+from models import Cell, CellReport, Fellowship, SeniorCell, User, Zone
 from schemas import (
-    ZoneCreate, ZoneUpdate, ZoneResponse,
-    FellowshipCreate, FellowshipUpdate, FellowshipResponse,
-    SeniorCellCreate, SeniorCellUpdate, SeniorCellResponse,
-    CellCreate, CellUpdate, CellResponse,
-    UserCreate, UserCreateResponse, UserUpdate
+    CellCreate, CellResponse, CellUpdate,
+    FellowshipCreate, FellowshipResponse, FellowshipUpdate,
+    IssuedLeader, PinIssuedResponse,
+    SeniorCellCreate, SeniorCellResponse, SeniorCellUpdate,
+    UserCreate, UserCreateResponse, UserUpdate,
+    ZoneCreate, ZoneResponse, ZoneUpdate,
 )
-from auth import hash_default_pin
-from services.admin_service import AdminService
+from utils.helpers import is_locked
 from utils.security import (
     ensure_cell_access,
     ensure_fellowship_access,
@@ -27,7 +31,6 @@ from utils.security import (
     ensure_zone_access,
     get_current_user,
     require_fellowship_pastor_or_above,
-    require_senior_cell_leader_or_above,
     require_system_admin,
     require_zonal_admin_or_above,
     scoped_cell_query,
@@ -37,35 +40,175 @@ from utils.security import (
 )
 
 logger = logging.getLogger(__name__)
+
 router = APIRouter()
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# HELPER: Check admin permissions
+# LOGIN CODES
+# ═══════════════════════════════════════════════════════════════════════════════
+#
+# Codes are short and random: a one-letter unit prefix plus 5 characters from
+# an alphabet without look-alikes (no 0/O, 1/I/L). They are unique across all
+# units and users, because login resolves a code against every table.
+
+CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"
+CODE_PREFIX = {Zone: "Z", Fellowship: "F", SeniorCell: "S", Cell: "C"}
+CODE_TABLES = (User, Zone, Fellowship, SeniorCell, Cell)
+
+
+async def code_in_use(session: AsyncSession, code: str) -> bool:
+    code = code.upper()
+    for model in CODE_TABLES:
+        if await session.scalar(select(exists().where(func.upper(model.login_code) == code))):
+            return True
+    return False
+
+
+async def generate_login_code(session: AsyncSession, model) -> str:
+    prefix = CODE_PREFIX[model]
+    for _ in range(20):
+        code = prefix + "".join(secrets.choice(CODE_ALPHABET) for _ in range(5))
+        if not await code_in_use(session, code):
+            return code
+    raise HTTPException(status_code=500, detail="Could not generate a unique login code")
+
+
+async def _detach_user_codes(session: AsyncSession, old_code: Optional[str]) -> None:
+    """Older leader accounts copied their unit's code onto the user row. When a
+    unit's code changes, clear those copies so the leader logs in with the new
+    unit code (login falls back from user codes to unit codes)."""
+    if not old_code:
+        return
+    result = await session.execute(select(User).where(User.login_code == old_code))
+    for user in result.scalars():
+        user.login_code = None
+
+
+async def _set_new_code(session: AsyncSession, unit) -> str:
+    old = unit.login_code
+    unit.login_code = await generate_login_code(session, type(unit))
+    await _detach_user_codes(session, old)
+    return unit.login_code
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# SHARED HELPERS
 # ═══════════════════════════════════════════════════════════════════════════════
 
-def check_system_admin(user: User):
-    """Only system_admin can use this endpoint"""
-    require_system_admin(user)
+async def _commit(session: AsyncSession, conflict_detail: str) -> None:
+    """Commit, turning unique-constraint violations into a 409."""
+    try:
+        await session.commit()
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail=conflict_detail)
 
 
-def check_zonal_admin(user: User):
-    """Only zonal_admin or system_admin can use this endpoint"""
-    require_zonal_admin_or_above(user)
+async def _get_or_404(session: AsyncSession, model, id_: UUID, label: str):
+    obj = await session.get(model, id_)
+    if not obj:
+        raise HTTPException(status_code=404, detail=f"{label} not found")
+    return obj
 
 
-def check_fellowship_pastor(user: User):
-    """Only fellowship_pastor or above can use this endpoint"""
-    require_fellowship_pastor_or_above(user)
+async def _phone_taken(session: AsyncSession, phone: str, exclude_id: Optional[UUID] = None) -> bool:
+    conditions = [User.phone == phone]
+    if exclude_id:
+        conditions.append(User.id != exclude_id)
+    return bool(await session.scalar(select(exists().where(*conditions))))
 
 
-def check_senior_cell_leader(user: User):
-    """Only senior_cell_leader or above can use this endpoint"""
-    require_senior_cell_leader_or_above(user)
+async def _create_leader(
+    session: AsyncSession,
+    *,
+    phone: str,
+    name: str,
+    role: str,
+    zone_id: Optional[UUID] = None,
+    fellowship_id: Optional[UUID] = None,
+    senior_cell_id: Optional[UUID] = None,
+    cell_id: Optional[UUID] = None,
+) -> Tuple[User, str]:
+    if await _phone_taken(session, phone):
+        raise HTTPException(status_code=409, detail=f"Phone number {phone} is already registered")
+    pin = generate_pin()
+    user = User(
+        phone=phone,
+        name=name,
+        pin_hash=hash_pin(pin),
+        must_change_pin=True,
+        role=role,
+        zone_id=zone_id,
+        fellowship_id=fellowship_id,
+        senior_cell_id=senior_cell_id,
+        cell_id=cell_id,
+        is_active=True,
+    )
+    session.add(user)
+    await session.flush()
+    return user, pin
+
+
+def _issued(user: User, pin: str, code: Optional[str]) -> IssuedLeader:
+    return IssuedLeader(user_id=str(user.id), name=user.name, phone=user.phone,
+                        login_code=code, initial_pin=pin)
+
+
+async def _user_names(session: AsyncSession, ids: Iterable[Optional[UUID]]) -> dict:
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    result = await session.execute(select(User.id, User.name).where(User.id.in_(ids)))
+    return dict(result.all())
+
+
+def _clean(value: Optional[str]) -> Optional[str]:
+    value = (value or "").strip()
+    return value or None
+
+
+# ── Serialisers ──────────────────────────────────────────────────────────────
+
+def zone_out(z: Zone) -> ZoneResponse:
+    return ZoneResponse(id=str(z.id), name=z.name, location=z.location,
+                        description=z.description, login_code=z.login_code,
+                        created_at=z.created_at)
+
+
+def fellowship_out(f: Fellowship, pastor_name: Optional[str] = None,
+                   leader: Optional[IssuedLeader] = None) -> FellowshipResponse:
+    return FellowshipResponse(id=str(f.id), name=f.name, location=f.location,
+                              zone_id=str(f.zone_id), login_code=f.login_code,
+                              pastor_name=pastor_name, created_at=f.created_at, leader=leader)
+
+
+def senior_cell_out(sc: SeniorCell, leader_user_name: Optional[str] = None,
+                    leader: Optional[IssuedLeader] = None) -> SeniorCellResponse:
+    return SeniorCellResponse(id=str(sc.id), name=sc.name, fellowship_id=str(sc.fellowship_id),
+                              login_code=sc.login_code,
+                              leader_name=leader_user_name or sc.leader_name,
+                              created_at=sc.created_at, leader=leader)
+
+
+def cell_out(c: Cell, leader_user_name: Optional[str] = None,
+             leader: Optional[IssuedLeader] = None) -> CellResponse:
+    return CellResponse(id=str(c.id), name=c.name, senior_cell_id=str(c.senior_cell_id),
+                        default_meeting_day=c.default_meeting_day,
+                        meeting_time=c.meeting_time.strftime("%H:%M") if c.meeting_time else None,
+                        login_code=c.login_code, leader_name=leader_user_name or c.leader_name,
+                        is_active=c.is_active is not False, created_at=c.created_at, leader=leader)
+
+
+def _parse_time(value: Optional[str]) -> Optional[time_type]:
+    if not value:
+        return None
+    hour, minute = (int(p) for p in value.split(":"))
+    return time_type(hour, minute)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# ZONE MANAGEMENT
+# ZONES
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @router.post("/admin/zones", response_model=ZoneResponse)
@@ -74,31 +217,24 @@ async def create_zone(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Create a new zone. System admin only."""
-    check_system_admin(current_user)
+    """Create a zone. System admin only."""
+    require_system_admin(current_user)
+    zone = Zone(name=request.name.strip(), location=_clean(request.location),
+                description=_clean(request.description))
+    zone.login_code = await generate_login_code(session, Zone)
+    session.add(zone)
+    await _commit(session, "A zone with this name already exists")
+    await session.refresh(zone)
+    return zone_out(zone)
 
-    try:
-        zone = Zone(
-            name=request.name,
-            location=request.location,
-            description=request.description,
-        )
-        session.add(zone)
-        await session.commit()
-        await session.refresh(zone)
 
-        return ZoneResponse(
-            id=str(zone.id),
-            name=zone.name,
-            location=zone.location,
-            description=zone.description,
-            created_at=zone.created_at,
-        )
-
-    except Exception as e:
-        await session.rollback()
-        logger.error(f"Zone creation failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Zone creation failed")
+@router.get("/admin/zones")
+async def list_zones(
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    result = await session.execute(scoped_zone_query(select(Zone), current_user).order_by(Zone.name))
+    return [zone_out(z) for z in result.scalars().all()]
 
 
 @router.get("/admin/zones/{zone_id}", response_model=ZoneResponse)
@@ -107,39 +243,9 @@ async def get_zone(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Get zone details"""
-    zone = await AdminService.get_zone_by_id(session, zone_id)
-    if not zone:
-        raise HTTPException(status_code=404, detail="Zone not found")
+    zone = await _get_or_404(session, Zone, zone_id, "Zone")
     await ensure_zone_access(current_user, zone_id)
-
-    return ZoneResponse(
-        id=str(zone.id),
-        name=zone.name,
-        location=zone.location,
-        description=zone.description,
-        created_at=zone.created_at,
-    )
-
-
-@router.get("/admin/zones", response_model=list)
-async def list_zones(
-    session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-):
-    """List all zones"""
-    result = await session.execute(scoped_zone_query(select(Zone), current_user))
-    zones = result.scalars().all()
-
-    return [
-        {
-            "id": str(z.id),
-            "name": z.name,
-            "location": z.location,
-            "created_at": z.created_at.isoformat(),
-        }
-        for z in zones
-    ]
+    return zone_out(zone)
 
 
 @router.patch("/admin/zones/{zone_id}", response_model=ZoneResponse)
@@ -149,35 +255,19 @@ async def update_zone(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Update zone. System admin only."""
-    check_system_admin(current_user)
-
-    zone = await AdminService.get_zone_by_id(session, zone_id)
-    if not zone:
-        raise HTTPException(status_code=404, detail="Zone not found")
-
-    try:
-        if request.name:
-            zone.name = request.name
-        if request.location:
-            zone.location = request.location
-        if request.description:
-            zone.description = request.description
-
-        await session.commit()
-        await session.refresh(zone)
-
-        return ZoneResponse(
-            id=str(zone.id),
-            name=zone.name,
-            location=zone.location,
-            description=zone.description,
-            created_at=zone.created_at,
-        )
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Zone update failed")
+    """Update a zone. System admin only."""
+    require_system_admin(current_user)
+    zone = await _get_or_404(session, Zone, zone_id, "Zone")
+    changes = request.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        zone.name = changes["name"].strip()
+    if "location" in changes:
+        zone.location = _clean(changes["location"])
+    if "description" in changes:
+        zone.description = _clean(changes["description"])
+    await _commit(session, "A zone with this name already exists")
+    await session.refresh(zone)
+    return zone_out(zone)
 
 
 @router.delete("/admin/zones/{zone_id}")
@@ -186,25 +276,33 @@ async def delete_zone(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Delete zone. System admin only."""
-    check_system_admin(current_user)
+    """Delete an empty zone. System admin only."""
+    require_system_admin(current_user)
+    zone = await _get_or_404(session, Zone, zone_id, "Zone")
+    if await session.scalar(select(exists().where(Fellowship.zone_id == zone_id))):
+        raise HTTPException(status_code=409,
+                            detail="This zone still has fellowships. Remove them first.")
+    await session.delete(zone)
+    await session.commit()
+    return {"message": "Zone deleted"}
 
-    zone = await AdminService.get_zone_by_id(session, zone_id)
-    if not zone:
-        raise HTTPException(status_code=404, detail="Zone not found")
 
-    try:
-        await session.delete(zone)
-        await session.commit()
-        return {"message": "Zone deleted"}
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Zone deletion failed")
+@router.patch("/admin/zones/{zone_id}/regenerate-code", response_model=ZoneResponse)
+async def regenerate_zone_code(
+    zone_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Issue a new login code for a zone. System admin only."""
+    require_system_admin(current_user)
+    zone = await _get_or_404(session, Zone, zone_id, "Zone")
+    await _set_new_code(session, zone)
+    await session.commit()
+    return zone_out(zone)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# FELLOWSHIP MANAGEMENT
+# FELLOWSHIPS
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @router.post("/admin/fellowships", response_model=FellowshipResponse)
@@ -213,51 +311,40 @@ async def create_fellowship(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Create fellowship. Zonal admin only."""
-    check_zonal_admin(current_user)
+    """Create a fellowship, optionally with its pastor. Zonal admin and above."""
+    require_zonal_admin_or_above(current_user)
+    await _get_or_404(session, Zone, request.zone_id, "Zone")
+    await ensure_zone_access(current_user, request.zone_id)
 
+    if request.login_code:
+        if await code_in_use(session, request.login_code):
+            raise HTTPException(status_code=409, detail="That login code is already in use")
+        code = request.login_code
+    else:
+        code = await generate_login_code(session, Fellowship)
+
+    fellowship = Fellowship(name=request.name.strip(), location=_clean(request.location),
+                            zone_id=request.zone_id, login_code=code)
+    session.add(fellowship)
     try:
-        # Verify zone exists
-        zone = await AdminService.get_zone_by_id(session, request.zone_id)
-        if not zone:
-            raise HTTPException(status_code=404, detail="Zone not found")
-
-        # Zonal admin can only create in their zone
-        if current_user.role == "zonal_admin" and current_user.zone_id != request.zone_id:
-            raise HTTPException(status_code=403, detail="Can only create fellowships in your zone")
-
-        fellowship = Fellowship(
-            name=request.name,
-            location=request.location,
-            zone_id=request.zone_id,
-        )
-        # Assign a simple fellowship login code if not provided
-        if getattr(request, "login_code", None):
-            fellowship.login_code = request.login_code
-        else:
-            # count existing fellowships in zone
-            res = await session.execute(select(Fellowship).where(Fellowship.zone_id == request.zone_id))
-            count = len(res.scalars().all())
-            fellowship.login_code = f"F{count+1}"
-        session.add(fellowship)
-        await session.commit()
-        await session.refresh(fellowship)
-
-        return FellowshipResponse(
-            id=str(fellowship.id),
-            name=fellowship.name,
-            location=fellowship.location,
-            zone_id=str(fellowship.zone_id),
-            login_code=fellowship.login_code,
-            created_at=fellowship.created_at,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
+        await session.flush()
+    except IntegrityError:
         await session.rollback()
-        logger.error(f"Fellowship creation failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Fellowship creation failed")
+        raise HTTPException(status_code=409, detail="A fellowship with this name already exists in this zone")
+
+    issued = None
+    if request.leader_phone:
+        pastor, pin = await _create_leader(
+            session, phone=request.leader_phone,
+            name=_clean(request.leader_name) or f"Pastor - {fellowship.name}",
+            role="fellowship_pastor", zone_id=fellowship.zone_id, fellowship_id=fellowship.id,
+        )
+        fellowship.pastor_id = pastor.id
+        issued = _issued(pastor, pin, fellowship.login_code)
+
+    await _commit(session, "A fellowship with this name already exists in this zone")
+    await session.refresh(fellowship)
+    return fellowship_out(fellowship, issued.name if issued else None, issued)
 
 
 @router.get("/admin/fellowships")
@@ -266,33 +353,14 @@ async def list_fellowships(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """List fellowships. Filter by zone_id if provided."""
-    try:
-        query = select(Fellowship)
-
-        if zone_id:
-            await ensure_zone_access(current_user, zone_id)
-            query = query.where(Fellowship.zone_id == zone_id)
-
-        query = scoped_fellowship_query(query, current_user)
-
-        result = await session.execute(query)
-        fellowships = result.scalars().all()
-
-        return [
-            {
-                "id": str(f.id),
-                "name": f.name,
-                "location": f.location,
-                "zone_id": str(f.zone_id),
-                "created_at": f.created_at.isoformat(),
-            }
-            for f in fellowships
-        ]
-
-    except Exception as e:
-        logger.error(f"Fellowship list failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to list fellowships")
+    query = select(Fellowship)
+    if zone_id:
+        await ensure_zone_access(current_user, zone_id)
+        query = query.where(Fellowship.zone_id == zone_id)
+    query = scoped_fellowship_query(query, current_user).order_by(Fellowship.name)
+    fellowships = (await session.execute(query)).scalars().all()
+    names = await _user_names(session, (f.pastor_id for f in fellowships))
+    return [fellowship_out(f, names.get(f.pastor_id)) for f in fellowships]
 
 
 @router.get("/admin/fellowships/{fellowship_id}", response_model=FellowshipResponse)
@@ -301,19 +369,10 @@ async def get_fellowship(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Get fellowship details"""
-    fellowship = await AdminService.get_fellowship_by_id(session, fellowship_id)
-    if not fellowship:
-        raise HTTPException(status_code=404, detail="Fellowship not found")
+    fellowship = await _get_or_404(session, Fellowship, fellowship_id, "Fellowship")
     await ensure_fellowship_access(session, current_user, fellowship_id)
-
-    return FellowshipResponse(
-        id=str(fellowship.id),
-        name=fellowship.name,
-        location=fellowship.location,
-        zone_id=str(fellowship.zone_id),
-        created_at=fellowship.created_at,
-    )
+    names = await _user_names(session, [fellowship.pastor_id])
+    return fellowship_out(fellowship, names.get(fellowship.pastor_id))
 
 
 @router.patch("/admin/fellowships/{fellowship_id}", response_model=FellowshipResponse)
@@ -323,38 +382,20 @@ async def update_fellowship(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Update fellowship. Zonal admin only."""
-    check_zonal_admin(current_user)
-
-    fellowship = await AdminService.get_fellowship_by_id(session, fellowship_id)
-    if not fellowship:
-        raise HTTPException(status_code=404, detail="Fellowship not found")
+    """Update a fellowship. Zonal admin and above."""
+    require_zonal_admin_or_above(current_user)
+    fellowship = await _get_or_404(session, Fellowship, fellowship_id, "Fellowship")
     await ensure_fellowship_access(session, current_user, fellowship_id)
 
-    # Zonal admin can only update fellowships in their zone
-    if current_user.role == "zonal_admin" and current_user.zone_id != fellowship.zone_id:
-        raise HTTPException(status_code=403, detail="Can only update fellowships in your zone")
-
-    try:
-        if request.name:
-            fellowship.name = request.name
-        if request.location:
-            fellowship.location = request.location
-
-        await session.commit()
-        await session.refresh(fellowship)
-
-        return FellowshipResponse(
-            id=str(fellowship.id),
-            name=fellowship.name,
-            location=fellowship.location,
-            zone_id=str(fellowship.zone_id),
-            created_at=fellowship.created_at,
-        )
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Fellowship update failed")
+    changes = request.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        fellowship.name = changes["name"].strip()
+    if "location" in changes:
+        fellowship.location = _clean(changes["location"])
+    await _commit(session, "A fellowship with this name already exists in this zone")
+    await session.refresh(fellowship)
+    names = await _user_names(session, [fellowship.pastor_id])
+    return fellowship_out(fellowship, names.get(fellowship.pastor_id))
 
 
 @router.delete("/admin/fellowships/{fellowship_id}")
@@ -363,29 +404,50 @@ async def delete_fellowship(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Delete fellowship. Zonal admin only."""
-    check_zonal_admin(current_user)
+    """Delete an empty fellowship. Zonal admin and above."""
+    require_zonal_admin_or_above(current_user)
+    fellowship = await _get_or_404(session, Fellowship, fellowship_id, "Fellowship")
+    await ensure_fellowship_access(session, current_user, fellowship_id)
+    if await session.scalar(select(exists().where(SeniorCell.fellowship_id == fellowship_id))):
+        raise HTTPException(status_code=409,
+                            detail="This fellowship still has senior cells. Remove them first.")
+    await session.delete(fellowship)
+    await session.commit()
+    return {"message": "Fellowship deleted"}
 
-    fellowship = await AdminService.get_fellowship_by_id(session, fellowship_id)
-    if not fellowship:
-        raise HTTPException(status_code=404, detail="Fellowship not found")
+
+@router.patch("/admin/fellowships/{fellowship_id}/regenerate-code", response_model=FellowshipResponse)
+async def regenerate_fellowship_code(
+    fellowship_id: UUID,
+    cascade: bool = Query(False, description="Also issue new codes for its senior cells and cells"),
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    require_zonal_admin_or_above(current_user)
+    fellowship = await _get_or_404(session, Fellowship, fellowship_id, "Fellowship")
     await ensure_fellowship_access(session, current_user, fellowship_id)
 
-    if current_user.role == "zonal_admin" and current_user.zone_id != fellowship.zone_id:
-        raise HTTPException(status_code=403, detail="Can only delete fellowships in your zone")
+    await _set_new_code(session, fellowship)
+    if cascade:
+        senior_cells = (await session.execute(
+            select(SeniorCell).where(SeniorCell.fellowship_id == fellowship_id)
+        )).scalars().all()
+        for sc in senior_cells:
+            await _set_new_code(session, sc)
+        cells = (await session.execute(
+            select(Cell).join(SeniorCell, Cell.senior_cell_id == SeniorCell.id)
+            .where(SeniorCell.fellowship_id == fellowship_id)
+        )).scalars().all()
+        for c in cells:
+            await _set_new_code(session, c)
 
-    try:
-        await session.delete(fellowship)
-        await session.commit()
-        return {"message": "Fellowship deleted"}
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Fellowship deletion failed")
+    await session.commit()
+    names = await _user_names(session, [fellowship.pastor_id])
+    return fellowship_out(fellowship, names.get(fellowship.pastor_id))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# SENIOR CELL MANAGEMENT
+# SENIOR CELLS
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @router.post("/admin/senior-cells", response_model=SeniorCellResponse)
@@ -394,74 +456,35 @@ async def create_senior_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Create senior cell. Fellowship pastor and above."""
-    check_fellowship_pastor(current_user)
+    """Create a senior cell, optionally with its leader. Fellowship pastor and above."""
+    require_fellowship_pastor_or_above(current_user)
+    fellowship = await _get_or_404(session, Fellowship, request.fellowship_id, "Fellowship")
+    await ensure_fellowship_access(session, current_user, request.fellowship_id)
 
+    senior_cell = SeniorCell(name=request.name.strip(), fellowship_id=fellowship.id,
+                             leader_name=_clean(request.leader_name),
+                             login_code=await generate_login_code(session, SeniorCell))
+    session.add(senior_cell)
     try:
-        # Verify fellowship exists
-        fellowship = await AdminService.get_fellowship_by_id(session, request.fellowship_id)
-        if not fellowship:
-            raise HTTPException(status_code=404, detail="Fellowship not found")
-
-        # Permission check
-        if current_user.role == "fellowship_pastor":
-            if current_user.fellowship_id != request.fellowship_id:
-                raise HTTPException(status_code=403, detail="Can only create in your fellowship")
-        elif current_user.role == "zonal_admin":
-            if current_user.zone_id != fellowship.zone_id:
-                raise HTTPException(status_code=403, detail="Fellowship not in your zone")
-
-        senior_cell = SeniorCell(
-            name=request.name,
-            fellowship_id=request.fellowship_id,
-        )
-        # assign senior cell login code using fellowship code
-        fellowship = await AdminService.get_fellowship_by_id(session, request.fellowship_id)
-        sc_res = await session.execute(select(SeniorCell).where(SeniorCell.fellowship_id == request.fellowship_id))
-        sc_count = len(sc_res.scalars().all())
-        if fellowship and fellowship.login_code:
-            senior_cell.login_code = f"{fellowship.login_code}_SC{sc_count+1}"
-        else:
-            senior_cell.login_code = f"SC{sc_count+1}"
-
-        session.add(senior_cell)
         await session.flush()
-
-        # Optionally create leader user if phone provided
-        leader_phone = getattr(request, 'leader_phone', None)
-        if leader_phone:
-            leader = User(
-                phone=leader_phone,
-                name=f"Elder - {request.name}",
-                pin_hash=hash_default_pin(),
-                role='senior_cell_leader',
-                senior_cell_id=senior_cell.id,
-                fellowship_id=senior_cell.fellowship_id,
-                zone_id=fellowship.zone_id if fellowship else None,
-                is_active=True,
-            )
-            leader.login_code = senior_cell.login_code
-            session.add(leader)
-            await session.flush()
-            senior_cell.leader_id = leader.id
-
-        await session.commit()
-        await session.refresh(senior_cell)
-
-        return SeniorCellResponse(
-            id=str(senior_cell.id),
-            name=senior_cell.name,
-            fellowship_id=str(senior_cell.fellowship_id),
-            login_code=senior_cell.login_code,
-            created_at=senior_cell.created_at,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
+    except IntegrityError:
         await session.rollback()
-        logger.error(f"Senior cell creation failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Senior cell creation failed")
+        raise HTTPException(status_code=409, detail="A senior cell with this name already exists in this fellowship")
+
+    issued = None
+    if request.leader_phone:
+        leader, pin = await _create_leader(
+            session, phone=request.leader_phone,
+            name=_clean(request.leader_name) or f"Leader - {senior_cell.name}",
+            role="senior_cell_leader", zone_id=fellowship.zone_id,
+            fellowship_id=fellowship.id, senior_cell_id=senior_cell.id,
+        )
+        senior_cell.leader_id = leader.id
+        issued = _issued(leader, pin, senior_cell.login_code)
+
+    await _commit(session, "A senior cell with this name already exists in this fellowship")
+    await session.refresh(senior_cell)
+    return senior_cell_out(senior_cell, issued.name if issued else None, issued)
 
 
 @router.get("/admin/senior-cells")
@@ -470,32 +493,14 @@ async def list_senior_cells(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """List senior cells. Filter by fellowship_id if provided."""
-    try:
-        query = select(SeniorCell)
-
-        if fellowship_id:
-            await ensure_fellowship_access(session, current_user, fellowship_id)
-            query = query.where(SeniorCell.fellowship_id == fellowship_id)
-
-        query = scoped_senior_cell_query(query, current_user)
-
-        result = await session.execute(query)
-        senior_cells = result.scalars().all()
-
-        return [
-            {
-                "id": str(sc.id),
-                "name": sc.name,
-                "fellowship_id": str(sc.fellowship_id),
-                "created_at": sc.created_at.isoformat(),
-            }
-            for sc in senior_cells
-        ]
-
-    except Exception as e:
-        logger.error(f"Senior cell list failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to list senior cells")
+    query = select(SeniorCell)
+    if fellowship_id:
+        await ensure_fellowship_access(session, current_user, fellowship_id)
+        query = query.where(SeniorCell.fellowship_id == fellowship_id)
+    query = scoped_senior_cell_query(query, current_user).order_by(SeniorCell.name)
+    senior_cells = (await session.execute(query)).scalars().all()
+    names = await _user_names(session, (sc.leader_id for sc in senior_cells))
+    return [senior_cell_out(sc, names.get(sc.leader_id)) for sc in senior_cells]
 
 
 @router.get("/admin/senior-cells/{senior_cell_id}", response_model=SeniorCellResponse)
@@ -504,18 +509,10 @@ async def get_senior_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Get senior cell details"""
-    senior_cell = await AdminService.get_senior_cell_by_id(session, senior_cell_id)
-    if not senior_cell:
-        raise HTTPException(status_code=404, detail="Senior cell not found")
+    senior_cell = await _get_or_404(session, SeniorCell, senior_cell_id, "Senior cell")
     await ensure_senior_cell_access(session, current_user, senior_cell_id)
-
-    return SeniorCellResponse(
-        id=str(senior_cell.id),
-        name=senior_cell.name,
-        fellowship_id=str(senior_cell.fellowship_id),
-        created_at=senior_cell.created_at,
-    )
+    names = await _user_names(session, [senior_cell.leader_id])
+    return senior_cell_out(senior_cell, names.get(senior_cell.leader_id))
 
 
 @router.patch("/admin/senior-cells/{senior_cell_id}", response_model=SeniorCellResponse)
@@ -525,31 +522,19 @@ async def update_senior_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Update senior cell. Fellowship pastor and above."""
-    check_fellowship_pastor(current_user)
-
-    senior_cell = await AdminService.get_senior_cell_by_id(session, senior_cell_id)
-    if not senior_cell:
-        raise HTTPException(status_code=404, detail="Senior cell not found")
+    require_fellowship_pastor_or_above(current_user)
+    senior_cell = await _get_or_404(session, SeniorCell, senior_cell_id, "Senior cell")
     await ensure_senior_cell_access(session, current_user, senior_cell_id)
 
-    try:
-        if request.name:
-            senior_cell.name = request.name
-
-        await session.commit()
-        await session.refresh(senior_cell)
-
-        return SeniorCellResponse(
-            id=str(senior_cell.id),
-            name=senior_cell.name,
-            fellowship_id=str(senior_cell.fellowship_id),
-            created_at=senior_cell.created_at,
-        )
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Senior cell update failed")
+    changes = request.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        senior_cell.name = changes["name"].strip()
+    if "leader_name" in changes:
+        senior_cell.leader_name = _clean(changes["leader_name"])
+    await _commit(session, "A senior cell with this name already exists in this fellowship")
+    await session.refresh(senior_cell)
+    names = await _user_names(session, [senior_cell.leader_id])
+    return senior_cell_out(senior_cell, names.get(senior_cell.leader_id))
 
 
 @router.delete("/admin/senior-cells/{senior_cell_id}")
@@ -558,26 +543,44 @@ async def delete_senior_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Delete senior cell. Fellowship pastor and above."""
-    check_fellowship_pastor(current_user)
+    """Delete an empty senior cell. Fellowship pastor and above."""
+    require_fellowship_pastor_or_above(current_user)
+    senior_cell = await _get_or_404(session, SeniorCell, senior_cell_id, "Senior cell")
+    await ensure_senior_cell_access(session, current_user, senior_cell_id)
+    if await session.scalar(select(exists().where(Cell.senior_cell_id == senior_cell_id))):
+        raise HTTPException(status_code=409,
+                            detail="This senior cell still has cells. Remove them first.")
+    await session.delete(senior_cell)
+    await session.commit()
+    return {"message": "Senior cell deleted"}
 
-    senior_cell = await AdminService.get_senior_cell_by_id(session, senior_cell_id)
-    if not senior_cell:
-        raise HTTPException(status_code=404, detail="Senior cell not found")
+
+@router.patch("/admin/senior-cells/{senior_cell_id}/regenerate-code", response_model=SeniorCellResponse)
+async def regenerate_senior_cell_code(
+    senior_cell_id: UUID,
+    cascade: bool = Query(False, description="Also issue new codes for its cells"),
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    require_fellowship_pastor_or_above(current_user)
+    senior_cell = await _get_or_404(session, SeniorCell, senior_cell_id, "Senior cell")
     await ensure_senior_cell_access(session, current_user, senior_cell_id)
 
-    try:
-        await session.delete(senior_cell)
-        await session.commit()
-        return {"message": "Senior cell deleted"}
+    await _set_new_code(session, senior_cell)
+    if cascade:
+        cells = (await session.execute(
+            select(Cell).where(Cell.senior_cell_id == senior_cell_id)
+        )).scalars().all()
+        for c in cells:
+            await _set_new_code(session, c)
 
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Senior cell deletion failed")
+    await session.commit()
+    names = await _user_names(session, [senior_cell.leader_id])
+    return senior_cell_out(senior_cell, names.get(senior_cell.leader_id))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# CELL MANAGEMENT
+# CELLS
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @router.post("/admin/cells", response_model=CellResponse)
@@ -586,123 +589,67 @@ async def create_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Create cell. Fellowship pastor and above."""
-    check_fellowship_pastor(current_user)
+    """Create a cell, optionally with its leader. Fellowship pastor and above."""
+    require_fellowship_pastor_or_above(current_user)
+    senior_cell = await _get_or_404(session, SeniorCell, request.senior_cell_id, "Senior cell")
+    await ensure_senior_cell_access(session, current_user, request.senior_cell_id)
+    fellowship = await session.get(Fellowship, senior_cell.fellowship_id)
 
+    cell = Cell(
+        name=request.name.strip(),
+        senior_cell_id=senior_cell.id,
+        default_meeting_day=request.default_meeting_day,
+        meeting_time=_parse_time(request.meeting_time),
+        leader_name=_clean(request.leader_name),
+        is_active=True,
+        login_code=await generate_login_code(session, Cell),
+    )
+    session.add(cell)
     try:
-        # Verify senior cell exists
-        senior_cell = await AdminService.get_senior_cell_by_id(session, request.senior_cell_id)
-        if not senior_cell:
-            raise HTTPException(status_code=404, detail="Senior cell not found")
-
-        # Permission check
-        if current_user.role == "fellowship_pastor":
-            if current_user.fellowship_id != senior_cell.fellowship_id:
-                raise HTTPException(status_code=403, detail="Senior cell not in your fellowship")
-        elif current_user.role == "zonal_admin":
-            fellowship = await AdminService.get_fellowship_by_id(session, senior_cell.fellowship_id)
-            if current_user.zone_id != fellowship.zone_id:
-                raise HTTPException(status_code=403, detail="Senior cell not in your zone")
-
-        # Parse meeting time if provided
-        meeting_time_obj = None
-        if request.meeting_time:
-            try:
-                h, m = map(int, request.meeting_time.split(":"))
-                meeting_time_obj = time_type(h, m)
-            except:
-                raise HTTPException(status_code=400, detail="Invalid time format")
-
-        cell = Cell(
-            name=request.name,
-            senior_cell_id=request.senior_cell_id,
-            default_meeting_day=request.default_meeting_day,
-            meeting_time=meeting_time_obj,
-        )
-        # assign cell login code based on senior_cell
-        senior_cell = await AdminService.get_senior_cell_by_id(session, request.senior_cell_id)
-        cell_res = await session.execute(select(Cell).where(Cell.senior_cell_id == request.senior_cell_id))
-        cell_count = len(cell_res.scalars().all())
-        if senior_cell and senior_cell.login_code:
-            cell.login_code = f"{senior_cell.login_code}_C{cell_count+1}"
-        else:
-            cell.login_code = f"C{cell_count+1}"
-
-        session.add(cell)
         await session.flush()
-
-        leader_phone = getattr(request, 'leader_phone', None)
-        if leader_phone:
-            leader = User(
-                phone=leader_phone,
-                name=f"Leader - {request.name}",
-                pin_hash=hash_default_pin(),
-                role='cell_leader',
-                cell_id=cell.id,
-                senior_cell_id=cell.senior_cell_id,
-                fellowship_id=senior_cell.fellowship_id if senior_cell else None,
-                zone_id=senior_cell.fellowship.zone_id if senior_cell and senior_cell.fellowship else None,
-                is_active=True,
-            )
-            leader.login_code = cell.login_code
-            session.add(leader)
-            await session.flush()
-
-        await session.commit()
-        await session.refresh(cell)
-
-        return CellResponse(
-            id=str(cell.id),
-            name=cell.name,
-            senior_cell_id=str(cell.senior_cell_id),
-            default_meeting_day=cell.default_meeting_day,
-            meeting_time=cell.meeting_time.isoformat() if cell.meeting_time else None,
-            login_code=cell.login_code,
-            created_at=cell.created_at,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
+    except IntegrityError:
         await session.rollback()
-        logger.error(f"Cell creation failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Cell creation failed")
+        raise HTTPException(status_code=409, detail="A cell with this name already exists in this senior cell")
+
+    issued = None
+    if request.leader_phone:
+        leader, pin = await _create_leader(
+            session, phone=request.leader_phone,
+            name=_clean(request.leader_name) or f"Leader - {cell.name}",
+            role="cell_leader", zone_id=fellowship.zone_id if fellowship else None,
+            fellowship_id=senior_cell.fellowship_id, senior_cell_id=senior_cell.id, cell_id=cell.id,
+        )
+        cell.leader_id = leader.id
+        issued = _issued(leader, pin, cell.login_code)
+
+    await _commit(session, "A cell with this name already exists in this senior cell")
+    await session.refresh(cell)
+    return cell_out(cell, issued.name if issued else None, issued)
 
 
 @router.get("/admin/cells")
 async def list_cells(
     senior_cell_id: Optional[UUID] = Query(None),
+    fellowship_id: Optional[UUID] = Query(None),
+    include_inactive: bool = Query(False),
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """List cells. Filter by senior_cell_id if provided."""
-    try:
-        query = select(Cell)
-
-        if senior_cell_id:
-            await ensure_senior_cell_access(session, current_user, senior_cell_id)
-            query = query.where(Cell.senior_cell_id == senior_cell_id)
-
-        query = scoped_cell_query(query, current_user)
-
-        result = await session.execute(query)
-        cells = result.scalars().all()
-
-        return [
-            {
-                "id": str(c.id),
-                "name": c.name,
-                "senior_cell_id": str(c.senior_cell_id),
-                "default_meeting_day": c.default_meeting_day,
-                "meeting_time": c.meeting_time.isoformat() if c.meeting_time else None,
-                "created_at": c.created_at.isoformat(),
-            }
-            for c in cells
-        ]
-
-    except Exception as e:
-        logger.error(f"Cell list failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to list cells")
+    query = select(Cell)
+    if senior_cell_id:
+        await ensure_senior_cell_access(session, current_user, senior_cell_id)
+        query = query.where(Cell.senior_cell_id == senior_cell_id)
+    if fellowship_id:
+        await ensure_fellowship_access(session, current_user, fellowship_id)
+        query = query.where(Cell.senior_cell_id.in_(
+            select(SeniorCell.id).where(SeniorCell.fellowship_id == fellowship_id)
+        ))
+    if not include_inactive:
+        query = query.where(Cell.is_active.isnot(False))
+    query = scoped_cell_query(query, current_user).order_by(Cell.name)
+    cells = (await session.execute(query)).scalars().all()
+    names = await _user_names(session, (c.leader_id for c in cells))
+    return [cell_out(c, names.get(c.leader_id)) for c in cells]
 
 
 @router.get("/admin/cells/{cell_id}", response_model=CellResponse)
@@ -711,20 +658,10 @@ async def get_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Get cell details"""
-    cell = await AdminService.get_cell_by_id(session, cell_id)
-    if not cell:
-        raise HTTPException(status_code=404, detail="Cell not found")
+    cell = await _get_or_404(session, Cell, cell_id, "Cell")
     await ensure_cell_access(session, current_user, cell_id)
-
-    return CellResponse(
-        id=str(cell.id),
-        name=cell.name,
-        senior_cell_id=str(cell.senior_cell_id),
-        default_meeting_day=cell.default_meeting_day,
-        meeting_time=cell.meeting_time.isoformat() if cell.meeting_time else None,
-        created_at=cell.created_at,
-    )
+    names = await _user_names(session, [cell.leader_id])
+    return cell_out(cell, names.get(cell.leader_id))
 
 
 @router.patch("/admin/cells/{cell_id}", response_model=CellResponse)
@@ -734,44 +671,25 @@ async def update_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Update cell. Fellowship pastor and above."""
-    check_fellowship_pastor(current_user)
-
-    cell = await AdminService.get_cell_by_id(session, cell_id)
-    if not cell:
-        raise HTTPException(status_code=404, detail="Cell not found")
+    require_fellowship_pastor_or_above(current_user)
+    cell = await _get_or_404(session, Cell, cell_id, "Cell")
     await ensure_cell_access(session, current_user, cell_id)
 
-    try:
-        if request.name:
-            cell.name = request.name
-        if request.default_meeting_day:
-            cell.default_meeting_day = request.default_meeting_day
-        if request.meeting_time:
-            try:
-                h, m = map(int, request.meeting_time.split(":"))
-                cell.meeting_time = time_type(h, m)
-            except ValueError:
-                raise HTTPException(status_code=400, detail="Invalid time format")
-
-        await session.commit()
-        await session.refresh(cell)
-
-        return CellResponse(
-            id=str(cell.id),
-            name=cell.name,
-            senior_cell_id=str(cell.senior_cell_id),
-            default_meeting_day=cell.default_meeting_day,
-            meeting_time=cell.meeting_time.isoformat() if cell.meeting_time else None,
-            created_at=cell.created_at,
-        )
-
-    except HTTPException:
-        await session.rollback()
-        raise
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Cell update failed")
+    changes = request.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        cell.name = changes["name"].strip()
+    if changes.get("default_meeting_day"):
+        cell.default_meeting_day = changes["default_meeting_day"]
+    if "meeting_time" in changes:
+        cell.meeting_time = _parse_time(changes["meeting_time"])
+    if "leader_name" in changes:
+        cell.leader_name = _clean(changes["leader_name"])
+    if changes.get("is_active") is not None:
+        cell.is_active = changes["is_active"]
+    await _commit(session, "A cell with this name already exists in this senior cell")
+    await session.refresh(cell)
+    names = await _user_names(session, [cell.leader_id])
+    return cell_out(cell, names.get(cell.leader_id))
 
 
 @router.delete("/admin/cells/{cell_id}")
@@ -780,164 +698,21 @@ async def delete_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Delete cell. Fellowship pastor and above."""
-    check_fellowship_pastor(current_user)
-
-    cell = await AdminService.get_cell_by_id(session, cell_id)
-    if not cell:
-        raise HTTPException(status_code=404, detail="Cell not found")
+    """Delete a cell. A cell with reports is deactivated instead, so its report
+    history is kept. Fellowship pastor and above."""
+    require_fellowship_pastor_or_above(current_user)
+    cell = await _get_or_404(session, Cell, cell_id, "Cell")
     await ensure_cell_access(session, current_user, cell_id)
 
-    try:
-        await session.delete(cell)
+    if await session.scalar(select(exists().where(CellReport.cell_id == cell_id))):
+        cell.is_active = False
         await session.commit()
-        return {"message": "Cell deleted"}
+        return {"message": "Cell has report history, so it was deactivated instead of deleted",
+                "deactivated": True}
 
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="Cell deletion failed")
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# REGENERATE LOGIN CODES
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-@router.patch("/admin/fellowships/{fellowship_id}/regenerate-code", response_model=FellowshipResponse)
-async def regenerate_fellowship_code(
-    fellowship_id: UUID,
-    cascade: bool = Query(False),
-    session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-):
-    """Regenerate the fellowship login code. Optionally cascade to senior cells and cells."""
-    check_zonal_admin(current_user)
-
-    fellowship = await AdminService.get_fellowship_by_id(session, fellowship_id)
-    if not fellowship:
-        raise HTTPException(status_code=404, detail="Fellowship not found")
-    await ensure_fellowship_access(session, current_user, fellowship_id)
-
-    try:
-        # generate unique code
-        for _ in range(10):
-            candidate = f"F{secrets.token_hex(3).upper()}"
-            res = await session.execute(select(Fellowship).where(Fellowship.login_code == candidate))
-            if not res.scalars().first():
-                break
-        else:
-            raise HTTPException(status_code=500, detail="Failed to generate unique fellowship code")
-
-        fellowship.login_code = candidate
-
-        # update fellowship pastor user login_code if present
-        if fellowship.pastor_id:
-            pastor = await session.get(User, fellowship.pastor_id)
-            if pastor:
-                pastor.login_code = candidate
-
-        if cascade:
-            # regenerate senior cell and cell codes under this fellowship
-            for sc in fellowship.senior_cells:
-                sc_code = f"{candidate}_SC{secrets.token_hex(2).upper()}"
-                sc.login_code = sc_code
-                # update senior cell leader
-                if sc.leader_id:
-                    leader = await session.get(User, sc.leader_id)
-                    if leader:
-                        leader.login_code = sc_code
-
-                # regenerate child cells
-                for c in sc.cells:
-                    c_code = f"{sc_code}_C{secrets.token_hex(2).upper()}"
-                    c.login_code = c_code
-                    if c.leader_id:
-                        cleader = await session.get(User, c.leader_id)
-                        if cleader:
-                            cleader.login_code = c_code
-
-        await session.commit()
-        await session.refresh(fellowship)
-
-        return FellowshipResponse(
-            id=str(fellowship.id),
-            name=fellowship.name,
-            location=fellowship.location,
-            zone_id=str(fellowship.zone_id),
-            login_code=fellowship.login_code,
-            created_at=fellowship.created_at,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        await session.rollback()
-        logger.error(f"Fellowship regenerate failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to regenerate fellowship code")
-
-
-@router.patch("/admin/senior-cells/{senior_cell_id}/regenerate-code", response_model=SeniorCellResponse)
-async def regenerate_senior_cell_code(
-    senior_cell_id: UUID,
-    cascade: bool = Query(False),
-    session: AsyncSession = Depends(get_session),
-    current_user: User = Depends(get_current_user),
-):
-    """Regenerate the senior cell login code. Optionally cascade to child cells."""
-    check_fellowship_pastor(current_user)
-
-    senior_cell = await AdminService.get_senior_cell_by_id(session, senior_cell_id)
-    if not senior_cell:
-        raise HTTPException(status_code=404, detail="Senior cell not found")
-    await ensure_senior_cell_access(session, current_user, senior_cell_id)
-
-    try:
-        # get parent fellowship code if available
-        fellowship = await AdminService.get_fellowship_by_id(session, senior_cell.fellowship_id)
-        prefix = fellowship.login_code if fellowship and fellowship.login_code else f"SC{secrets.token_hex(2).upper()}"
-
-        for _ in range(10):
-            candidate = f"{prefix}_SC{secrets.token_hex(2).upper()}"
-            res = await session.execute(select(SeniorCell).where(SeniorCell.login_code == candidate))
-            if not res.scalars().first():
-                break
-        else:
-            raise HTTPException(status_code=500, detail="Failed to generate unique senior cell code")
-
-        senior_cell.login_code = candidate
-
-        # update leader
-        if senior_cell.leader_id:
-            leader = await session.get(User, senior_cell.leader_id)
-            if leader:
-                leader.login_code = candidate
-
-        if cascade:
-            for c in senior_cell.cells:
-                c_code = f"{candidate}_C{secrets.token_hex(2).upper()}"
-                c.login_code = c_code
-                if c.leader_id:
-                    cleader = await session.get(User, c.leader_id)
-                    if cleader:
-                        cleader.login_code = c_code
-
-        await session.commit()
-        await session.refresh(senior_cell)
-
-        return SeniorCellResponse(
-            id=str(senior_cell.id),
-            name=senior_cell.name,
-            fellowship_id=str(senior_cell.fellowship_id),
-            login_code=senior_cell.login_code,
-            created_at=senior_cell.created_at,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        await session.rollback()
-        logger.error(f"Senior cell regenerate failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to regenerate senior cell code")
+    await session.delete(cell)
+    await session.commit()
+    return {"message": "Cell deleted", "deactivated": False}
 
 
 @router.patch("/admin/cells/{cell_id}/regenerate-code", response_model=CellResponse)
@@ -946,56 +721,140 @@ async def regenerate_cell_code(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Regenerate the cell login code."""
-    check_fellowship_pastor(current_user)
-
-    cell = await AdminService.get_cell_by_id(session, cell_id)
-    if not cell:
-        raise HTTPException(status_code=404, detail="Cell not found")
+    require_fellowship_pastor_or_above(current_user)
+    cell = await _get_or_404(session, Cell, cell_id, "Cell")
     await ensure_cell_access(session, current_user, cell_id)
-
-    try:
-        senior_cell = await AdminService.get_senior_cell_by_id(session, cell.senior_cell_id)
-        prefix = senior_cell.login_code if senior_cell and senior_cell.login_code else f"C{secrets.token_hex(2).upper()}"
-
-        for _ in range(10):
-            candidate = f"{prefix}_C{secrets.token_hex(2).upper()}"
-            res = await session.execute(select(Cell).where(Cell.login_code == candidate))
-            if not res.scalars().first():
-                break
-        else:
-            raise HTTPException(status_code=500, detail="Failed to generate unique cell code")
-
-        cell.login_code = candidate
-        if cell.leader_id:
-            leader = await session.get(User, cell.leader_id)
-            if leader:
-                leader.login_code = candidate
-
-        await session.commit()
-        await session.refresh(cell)
-
-        return CellResponse(
-            id=str(cell.id),
-            name=cell.name,
-            senior_cell_id=str(cell.senior_cell_id),
-            default_meeting_day=cell.default_meeting_day,
-            meeting_time=cell.meeting_time.isoformat() if cell.meeting_time else None,
-            login_code=cell.login_code,
-            created_at=cell.created_at,
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        await session.rollback()
-        logger.error(f"Cell regenerate failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to regenerate cell code")
+    await _set_new_code(session, cell)
+    await session.commit()
+    names = await _user_names(session, [cell.leader_id])
+    return cell_out(cell, names.get(cell.leader_id))
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# USER MANAGEMENT
+# USERS
 # ═══════════════════════════════════════════════════════════════════════════════
+
+ROLE_RANK = {
+    "cell_leader": 1,
+    "senior_cell_leader": 2,
+    "fellowship_pastor": 3,
+    "zonal_pastor": 4,
+    "zonal_admin": 4,
+    "system_admin": 5,
+}
+
+
+def can_manage(actor: User, role: str, zone_id, fellowship_id, senior_cell_id) -> bool:
+    """Whether `actor` may create/edit/reset a user with this role and placement.
+
+    System admins manage everyone. Otherwise an actor manages only lower-ranked
+    users inside their own unit: zonal admins their zone, fellowship pastors
+    their fellowship, senior cell leaders their senior cell.
+    """
+    if actor.role == "system_admin":
+        return True
+    if ROLE_RANK.get(role, 99) >= ROLE_RANK.get(actor.role, 0):
+        return False
+    if actor.role == "zonal_admin":
+        return actor.zone_id is not None and zone_id == actor.zone_id
+    if actor.role == "fellowship_pastor":
+        return actor.fellowship_id is not None and fellowship_id == actor.fellowship_id
+    if actor.role == "senior_cell_leader":
+        return actor.senior_cell_id is not None and senior_cell_id == actor.senior_cell_id
+    return False
+
+
+def _ensure_can_manage_user(actor: User, target: User) -> None:
+    if not can_manage(actor, target.role, target.zone_id, target.fellowship_id, target.senior_cell_id):
+        raise HTTPException(status_code=403, detail="You cannot manage this user")
+
+
+async def _effective_codes(session: AsyncSession, users) -> dict:
+    """The code each user logs in with: their own, else their unit's."""
+    unit_codes = {}
+    for model in (Cell, SeniorCell, Fellowship, Zone):
+        rows = await session.execute(select(model.id, model.login_code))
+        unit_codes.update(dict(rows.all()))
+    role_unit = {
+        "cell_leader": "cell_id", "senior_cell_leader": "senior_cell_id",
+        "fellowship_pastor": "fellowship_id", "zonal_admin": "zone_id", "zonal_pastor": "zone_id",
+    }
+    out = {}
+    for u in users:
+        attr = role_unit.get(u.role)
+        out[u.id] = u.login_code or (unit_codes.get(getattr(u, attr)) if attr else None)
+    return out
+
+
+def user_out(u: User, code: Optional[str] = None) -> dict:
+    return {
+        "id": str(u.id),
+        "phone": u.phone,
+        "name": u.name,
+        "role": u.role,
+        "login_code": code,
+        "zone_id": str(u.zone_id) if u.zone_id else None,
+        "fellowship_id": str(u.fellowship_id) if u.fellowship_id else None,
+        "senior_cell_id": str(u.senior_cell_id) if u.senior_cell_id else None,
+        "cell_id": str(u.cell_id) if u.cell_id else None,
+        "is_active": bool(u.is_active),
+        "must_change_pin": bool(u.must_change_pin),
+        "is_locked": is_locked(u.locked_until),
+        "last_login": u.last_login.isoformat() if u.last_login else None,
+        "created_at": u.created_at.isoformat() if u.created_at else None,
+    }
+
+
+async def _resolve_placement(session: AsyncSession, request: UserCreate) -> dict:
+    """Derive the full unit chain for a new user from the unit their role needs."""
+    role = request.role.value
+    placement = {"zone_id": None, "fellowship_id": None, "senior_cell_id": None, "cell_id": None}
+
+    if role in {"zonal_admin", "zonal_pastor"}:
+        await _get_or_404(session, Zone, request.zone_id, "Zone")
+        placement["zone_id"] = request.zone_id
+    elif role == "fellowship_pastor":
+        f = await _get_or_404(session, Fellowship, request.fellowship_id, "Fellowship")
+        placement.update(zone_id=f.zone_id, fellowship_id=f.id)
+    elif role == "senior_cell_leader":
+        sc = await _get_or_404(session, SeniorCell, request.senior_cell_id, "Senior cell")
+        f = await session.get(Fellowship, sc.fellowship_id)
+        placement.update(zone_id=f.zone_id if f else None, fellowship_id=sc.fellowship_id,
+                         senior_cell_id=sc.id)
+    elif role == "cell_leader":
+        c = await _get_or_404(session, Cell, request.cell_id, "Cell")
+        sc = await session.get(SeniorCell, c.senior_cell_id)
+        f = await session.get(Fellowship, sc.fellowship_id) if sc else None
+        placement.update(zone_id=f.zone_id if f else None,
+                         fellowship_id=sc.fellowship_id if sc else None,
+                         senior_cell_id=c.senior_cell_id, cell_id=c.id)
+    return placement
+
+
+async def _link_as_unit_leader(session: AsyncSession, user: User) -> None:
+    """Record the user as their unit's leader if the unit has none yet."""
+    target = {
+        "cell_leader": (Cell, user.cell_id, "leader_id"),
+        "senior_cell_leader": (SeniorCell, user.senior_cell_id, "leader_id"),
+        "fellowship_pastor": (Fellowship, user.fellowship_id, "pastor_id"),
+        "zonal_admin": (Zone, user.zone_id, "zonal_admin_id"),
+        "zonal_pastor": (Zone, user.zone_id, "zonal_pastor_id"),
+    }.get(user.role)
+    if not target or not target[1]:
+        return
+    model, unit_id, attr = target
+    unit = await session.get(model, unit_id)
+    if unit and getattr(unit, attr) is None:
+        setattr(unit, attr, user.id)
+
+
+async def _unlink_as_unit_leader(session: AsyncSession, user: User) -> None:
+    for model, attr in ((Cell, "leader_id"), (SeniorCell, "leader_id"), (Fellowship, "pastor_id"),
+                        (Zone, "zonal_admin_id"), (Zone, "zonal_pastor_id")):
+        rows = await session.execute(select(model).where(getattr(model, attr) == user.id))
+        for unit in rows.scalars():
+            setattr(unit, attr, None)
+
 
 @router.post("/admin/users", response_model=UserCreateResponse)
 async def create_user(
@@ -1003,82 +862,30 @@ async def create_user(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Create user with role-based hierarchy assignment"""
-    check_system_admin(current_user)
+    """Create a user with a random one-time PIN they must change at first login."""
+    placement = await _resolve_placement(session, request)
+    if not can_manage(current_user, request.role.value, placement["zone_id"],
+                      placement["fellowship_id"], placement["senior_cell_id"]):
+        raise HTTPException(status_code=403, detail="You cannot create this user")
 
-    try:
-        # Check phone doesn't already exist
-        if await AdminService.phone_exists(session, request.phone):
-            raise HTTPException(status_code=409, detail="Phone number already registered")
+    user, pin = await _create_leader(
+        session, phone=request.phone, name=request.name.strip(), role=request.role.value, **placement
+    )
+    await _link_as_unit_leader(session, user)
+    await _commit(session, "Phone number already registered")
+    await session.refresh(user)
+    code = (await _effective_codes(session, [user])).get(user.id)
 
-        role_value = request.role.value
-        zone_id = request.zone_id
-        fellowship_id = request.fellowship_id
-        senior_cell_id = request.senior_cell_id
-        cell_id = request.cell_id
-
-        # Validate hierarchy based on role
-        if role_value in {"zonal_admin", "zonal_pastor"}:
-            zone = await AdminService.get_zone_by_id(session, zone_id)
-            if not zone:
-                raise HTTPException(status_code=404, detail="Zone not found")
-
-        elif role_value == "fellowship_pastor":
-            fellowship = await AdminService.get_fellowship_by_id(session, fellowship_id)
-            if not fellowship:
-                raise HTTPException(status_code=404, detail="Fellowship not found")
-            zone_id = fellowship.zone_id
-
-        elif role_value == "senior_cell_leader":
-            senior_cell = await AdminService.get_senior_cell_by_id(session, senior_cell_id)
-            if not senior_cell:
-                raise HTTPException(status_code=404, detail="Senior cell not found")
-            fellowship = await AdminService.get_fellowship_by_id(session, senior_cell.fellowship_id)
-            fellowship_id = senior_cell.fellowship_id
-            zone_id = fellowship.zone_id if fellowship else None
-
-        elif role_value == "cell_leader":
-            cell = await AdminService.get_cell_by_id(session, cell_id)
-            if not cell:
-                raise HTTPException(status_code=404, detail="Cell not found")
-            senior_cell = await AdminService.get_senior_cell_by_id(session, cell.senior_cell_id)
-            fellowship = await AdminService.get_fellowship_by_id(session, senior_cell.fellowship_id) if senior_cell else None
-            senior_cell_id = cell.senior_cell_id
-            fellowship_id = senior_cell.fellowship_id if senior_cell else None
-            zone_id = fellowship.zone_id if fellowship else None
-
-        # Create user
-        new_user = User(
-            phone=request.phone,
-            name=request.name,
-            pin_hash=hash_default_pin(),  # 123456
-            role=role_value,
-            zone_id=zone_id,
-            fellowship_id=fellowship_id,
-            senior_cell_id=senior_cell_id,
-            cell_id=cell_id,
-            is_active=True,
-        )
-
-        session.add(new_user)
-        await session.commit()
-        await session.refresh(new_user)
-
-        return UserCreateResponse(
-            user_id=str(new_user.id),
-            phone=new_user.phone,
-            name=new_user.name,
-            role=new_user.role,
-            initial_pin="123456",
-            message=f"User created. Phone: {new_user.phone}, PIN: 123456. Share with user via WhatsApp.",
-        )
-
-    except HTTPException:
-        raise
-    except Exception as e:
-        await session.rollback()
-        logger.error(f"User creation failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="User creation failed")
+    return UserCreateResponse(
+        user_id=str(user.id),
+        phone=user.phone,
+        name=user.name,
+        role=user.role,
+        login_code=code,
+        initial_pin=pin,
+        message="User created. Share the login code and PIN privately; "
+                "they will be asked to choose a new PIN at first login.",
+    )
 
 
 @router.get("/admin/users")
@@ -1088,45 +895,26 @@ async def list_users(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """List users. Filter by zone_id or role if provided."""
-    if current_user.role not in {"system_admin", "zonal_admin"}:
+    """Users the caller can manage: everyone (system admin), their zone (zonal
+    admin) or their fellowship (fellowship pastor)."""
+    query = select(User)
+    if current_user.role == "system_admin":
+        if zone_id:
+            query = query.where(User.zone_id == zone_id)
+    elif current_user.role == "zonal_admin":
+        if zone_id and zone_id != current_user.zone_id:
+            raise HTTPException(status_code=403, detail="Can only list users in your zone")
+        query = query.where(User.zone_id == current_user.zone_id)
+    elif current_user.role == "fellowship_pastor":
+        query = query.where(User.fellowship_id == current_user.fellowship_id)
+    else:
         raise HTTPException(status_code=403, detail="Insufficient permissions")
 
-    try:
-        query = select(User)
-
-        if current_user.role == "zonal_admin":
-            query = query.where(User.zone_id == current_user.zone_id)
-            if zone_id and zone_id != current_user.zone_id:
-                raise HTTPException(status_code=403, detail="Can only list users in your zone")
-        elif zone_id:
-            query = query.where(User.zone_id == zone_id)
-
-        if role:
-            query = query.where(User.role == role)
-
-        result = await session.execute(query)
-        users = result.scalars().all()
-
-        return [
-            {
-                "id": str(u.id),
-                "phone": u.phone,
-                "name": u.name,
-                "role": u.role,
-                "zone_id": str(u.zone_id) if u.zone_id else None,
-                "fellowship_id": str(u.fellowship_id) if u.fellowship_id else None,
-                "senior_cell_id": str(u.senior_cell_id) if u.senior_cell_id else None,
-                "cell_id": str(u.cell_id) if u.cell_id else None,
-                "is_active": u.is_active,
-                "created_at": u.created_at.isoformat(),
-            }
-            for u in users
-        ]
-
-    except Exception as e:
-        logger.error(f"User list failed: {str(e)}")
-        raise HTTPException(status_code=500, detail="Failed to list users")
+    if role:
+        query = query.where(User.role == role)
+    users = (await session.execute(query.order_by(User.name))).scalars().all()
+    codes = await _effective_codes(session, users)
+    return [user_out(u, codes.get(u.id)) for u in users]
 
 
 @router.get("/admin/users/{user_id}")
@@ -1135,25 +923,11 @@ async def get_user(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Get user details"""
-    check_system_admin(current_user)
-
-    user = await AdminService.get_user_by_id(session, user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    return {
-        "id": str(user.id),
-        "phone": user.phone,
-        "name": user.name,
-        "role": user.role,
-        "zone_id": str(user.zone_id) if user.zone_id else None,
-        "fellowship_id": str(user.fellowship_id) if user.fellowship_id else None,
-        "senior_cell_id": str(user.senior_cell_id) if user.senior_cell_id else None,
-        "cell_id": str(user.cell_id) if user.cell_id else None,
-        "is_active": user.is_active,
-        "created_at": user.created_at.isoformat(),
-    }
+    user = await _get_or_404(session, User, user_id, "User")
+    if user.id != current_user.id:
+        _ensure_can_manage_user(current_user, user)
+    codes = await _effective_codes(session, [user])
+    return user_out(user, codes.get(user.id))
 
 
 @router.patch("/admin/users/{user_id}")
@@ -1163,42 +937,31 @@ async def update_user(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Update user. System admin only."""
-    check_system_admin(current_user)
+    """Edit name/phone, or (de)activate a user."""
+    user = await _get_or_404(session, User, user_id, "User")
+    _ensure_can_manage_user(current_user, user)
 
-    user = await AdminService.get_user_by_id(session, user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+    changes = request.model_dump(exclude_unset=True)
+    if changes.get("name"):
+        user.name = changes["name"].strip()
+    if changes.get("phone") and changes["phone"] != user.phone:
+        if await _phone_taken(session, changes["phone"], exclude_id=user.id):
+            raise HTTPException(status_code=409, detail="Phone number already registered")
+        user.phone = changes["phone"]
+    if changes.get("is_active") is not None and changes["is_active"] != user.is_active:
+        if user.id == current_user.id:
+            raise HTTPException(status_code=400, detail="You cannot deactivate yourself")
+        user.is_active = changes["is_active"]
+        if not user.is_active:
+            user.token_version = (user.token_version or 0) + 1
+            await _unlink_as_unit_leader(session, user)
+        else:
+            await _link_as_unit_leader(session, user)
 
-    try:
-        if request.name:
-            user.name = request.name
-        if request.phone:
-            user.phone = request.phone
-        if request.zone_id:
-            user.zone_id = request.zone_id
-        if request.fellowship_id:
-            user.fellowship_id = request.fellowship_id
-        if request.senior_cell_id:
-            user.senior_cell_id = request.senior_cell_id
-        if request.cell_id:
-            user.cell_id = request.cell_id
-
-        await session.commit()
-        await session.refresh(user)
-
-        return {
-            "id": str(user.id),
-            "phone": user.phone,
-            "name": user.name,
-            "role": user.role,
-            "is_active": user.is_active,
-            "message": "User updated",
-        }
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="User update failed")
+    await _commit(session, "Phone number already registered")
+    await session.refresh(user)
+    codes = await _effective_codes(session, [user])
+    return {**user_out(user, codes.get(user.id)), "message": "User updated"}
 
 
 @router.delete("/admin/users/{user_id}")
@@ -1207,46 +970,44 @@ async def delete_user(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Deactivate user. System admin only."""
-    check_system_admin(current_user)
+    """Deactivate a user (users are never hard-deleted; their reports remain)."""
+    user = await _get_or_404(session, User, user_id, "User")
+    _ensure_can_manage_user(current_user, user)
+    if user.id == current_user.id:
+        raise HTTPException(status_code=400, detail="You cannot deactivate yourself")
 
-    user = await AdminService.get_user_by_id(session, user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    try:
-        user.is_active = False
-        await session.commit()
-        return {"message": "User deactivated"}
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="User deactivation failed")
+    user.is_active = False
+    user.token_version = (user.token_version or 0) + 1
+    await _unlink_as_unit_leader(session, user)
+    await session.commit()
+    return {"message": "User deactivated"}
 
 
-@router.post("/admin/users/{user_id}/reset-pin")
+@router.post("/admin/users/{user_id}/reset-pin", response_model=PinIssuedResponse)
 async def reset_user_pin(
     user_id: UUID,
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Reset user PIN to 123456. System admin only."""
-    check_system_admin(current_user)
+    """Issue a new random one-time PIN. Signs the user out everywhere and
+    unlocks the account; they must choose a new PIN at next login."""
+    user = await _get_or_404(session, User, user_id, "User")
+    _ensure_can_manage_user(current_user, user)
 
-    user = await AdminService.get_user_by_id(session, user_id)
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
+    pin = generate_pin()
+    user.pin_hash = hash_pin(pin)
+    user.must_change_pin = True
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    user.token_version = (user.token_version or 0) + 1
+    await session.commit()
+    logger.info("PIN reset: user_id=%s by=%s", user.id, current_user.id)
 
-    try:
-        user.pin_hash = hash_default_pin()
-        await session.commit()
-
-        return {
-            "message": "PIN reset to 123456",
-            "user_phone": user.phone,
-            "new_pin": "123456",
-        }
-
-    except Exception as e:
-        await session.rollback()
-        raise HTTPException(status_code=500, detail="PIN reset failed")
+    codes = await _effective_codes(session, [user])
+    return PinIssuedResponse(
+        user_id=str(user.id),
+        name=user.name,
+        login_code=codes.get(user.id),
+        initial_pin=pin,
+        message="PIN reset. Share it privately; the user must choose a new PIN at next login.",
+    )

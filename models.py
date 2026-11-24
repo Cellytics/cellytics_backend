@@ -2,15 +2,19 @@
 
 from sqlalchemy import (
     Column, String, Integer, Boolean, DateTime, Date, Time,
-    Numeric, Text, ForeignKey, CheckConstraint, UniqueConstraint
+    Numeric, Text, ForeignKey, CheckConstraint, UniqueConstraint, Index
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
-from sqlalchemy.ext.declarative import declarative_base
+from sqlalchemy.orm import declarative_base
 from sqlalchemy.orm import relationship
-from datetime import datetime
+from datetime import datetime, timezone
 import uuid
 
 Base = declarative_base()
+
+
+def utcnow() -> datetime:
+    return datetime.now(timezone.utc)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -23,7 +27,7 @@ class Region(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(100), nullable=False, unique=True)
     description = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
 
     zones = relationship("Zone", back_populates="region", cascade="all, delete-orphan")
 
@@ -43,7 +47,7 @@ class Zone(Base):
     region_id = Column(UUID(as_uuid=True), ForeignKey("regions.id", ondelete="CASCADE"), nullable=True)
     zonal_pastor_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     zonal_admin_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
     location = Column(String(200), nullable=True)  # ← ADD THIS LINE
     description = Column(Text, nullable=True) 
     login_code = Column(String(50), nullable=True, unique=True)
@@ -69,9 +73,9 @@ class Fellowship(Base):
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(100), nullable=False)
     location = Column(String(200), nullable=True)
-    zone_id = Column(UUID(as_uuid=True), ForeignKey("zones.id", ondelete="CASCADE"), nullable=False)
+    zone_id = Column(UUID(as_uuid=True), ForeignKey("zones.id", ondelete="CASCADE"), nullable=False, index=True)
     pastor_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
     login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (UniqueConstraint('name', 'zone_id', name='uq_fellowship_name_zone'),)
@@ -93,10 +97,10 @@ class SeniorCell(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(100), nullable=False)
-    fellowship_id = Column(UUID(as_uuid=True), ForeignKey("fellowships.id", ondelete="CASCADE"), nullable=False)
+    fellowship_id = Column(UUID(as_uuid=True), ForeignKey("fellowships.id", ondelete="CASCADE"), nullable=False, index=True)
     leader_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     leader_name = Column(String(100), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
     login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (UniqueConstraint('name', 'fellowship_id', name='uq_senior_cell_name_fellowship'),)
@@ -118,14 +122,14 @@ class Cell(Base):
 
     id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     name = Column(String(100), nullable=False)
-    senior_cell_id = Column(UUID(as_uuid=True), ForeignKey("senior_cells.id", ondelete="CASCADE"), nullable=False)
+    senior_cell_id = Column(UUID(as_uuid=True), ForeignKey("senior_cells.id", ondelete="CASCADE"), nullable=False, index=True)
     leader_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     leader_name = Column(String(100), nullable=True)
     default_meeting_day = Column(String(20), default="monday", nullable=False)
     actual_meeting_day = Column(String(20), nullable=True)
     meeting_time = Column(Time, nullable=True)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
     login_code = Column(String(50), nullable=True, unique=True)
 
     __table_args__ = (
@@ -156,18 +160,26 @@ class User(Base):
     name = Column(String(100), nullable=False)
     pin_hash = Column(String(255), nullable=False)
     role = Column(String(50), nullable=False, default="cell_leader")
-    cell_id = Column(UUID(as_uuid=True), ForeignKey("cells.id", ondelete="SET NULL"), nullable=True)
-    senior_cell_id = Column(UUID(as_uuid=True), ForeignKey("senior_cells.id", ondelete="SET NULL"), nullable=True)
-    fellowship_id = Column(UUID(as_uuid=True), ForeignKey("fellowships.id", ondelete="SET NULL"), nullable=True)
-    zone_id = Column(UUID(as_uuid=True), ForeignKey("zones.id", ondelete="SET NULL"), nullable=True)
+    cell_id = Column(UUID(as_uuid=True), ForeignKey("cells.id", ondelete="SET NULL"), nullable=True, index=True)
+    senior_cell_id = Column(UUID(as_uuid=True), ForeignKey("senior_cells.id", ondelete="SET NULL"), nullable=True, index=True)
+    fellowship_id = Column(UUID(as_uuid=True), ForeignKey("fellowships.id", ondelete="SET NULL"), nullable=True, index=True)
+    zone_id = Column(UUID(as_uuid=True), ForeignKey("zones.id", ondelete="SET NULL"), nullable=True, index=True)
     fcm_token = Column(String(255), nullable=True)
     is_active = Column(Boolean, default=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
     last_login = Column(DateTime(timezone=True), nullable=True)
     login_code = Column(String(50), nullable=True, unique=True)
     # User preferences
     preferred_locale = Column(String(10), nullable=True)
     preferred_currency = Column(String(10), nullable=True)
+
+    # Account security
+    must_change_pin = Column(Boolean, nullable=False, default=True, server_default="true")
+    pin_changed_at = Column(DateTime(timezone=True), nullable=True)
+    failed_login_attempts = Column(Integer, nullable=False, default=0, server_default="0")
+    locked_until = Column(DateTime(timezone=True), nullable=True)
+    # Bumped on PIN change/reset and deactivation to revoke issued tokens
+    token_version = Column(Integer, nullable=False, default=0, server_default="0")
 
     __table_args__ = (
         CheckConstraint(
@@ -211,8 +223,8 @@ class CellReport(Base):
     submitted_by_id = Column("submitted_by", UUID(as_uuid=True), ForeignKey("users.id", ondelete="RESTRICT"), nullable=False)
 
     # Timing & Status
-    meeting_date = Column(Date, nullable=False)
-    week_start_date = Column(Date, nullable=False)
+    meeting_date = Column(Date, nullable=False, index=True)
+    week_start_date = Column(Date, nullable=False, index=True)
     week_end_date = Column(Date, nullable=False)
     actual_meeting_day = Column(String(20), nullable=True)
     submission_deadline = Column(DateTime(timezone=True), nullable=False)
@@ -262,8 +274,8 @@ class CellReport(Base):
     photo_urls = Column(JSONB, default=[], nullable=False)
 
     # Audit
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
-    updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+    updated_at = Column(DateTime(timezone=True), default=utcnow, onupdate=utcnow)
 
     __table_args__ = (
         UniqueConstraint('cell_id', 'week_start_date', name='uq_cell_week'),
@@ -289,7 +301,7 @@ class SyncQueue(Base):
     report_data = Column(JSONB, nullable=False)
     retry_count = Column(Integer, default=0)
     last_error = Column(Text, nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
 
     user = relationship("User", back_populates="sync_queue_items")
 
@@ -313,13 +325,14 @@ class Notification(Base):
     is_read = Column(Boolean, default=False)
     is_sent = Column(Boolean, default=False)
     sent_at = Column(DateTime(timezone=True), nullable=True)
-    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    created_at = Column(DateTime(timezone=True), default=utcnow)
 
     __table_args__ = (
         CheckConstraint(
             "type IN ('submission_reminder','overdue_alert','manual_nudge','meeting_reminder','late_alert')",
             name='check_notification_type'
         ),
+        Index("ix_notifications_user_id_created_at", "user_id", "created_at"),
     )
 
     user = relationship("User", back_populates="notifications")

@@ -1,43 +1,59 @@
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select
 
 from database import get_session
-from utils.security import get_current_user
 from models import User
+from utils.security import get_current_user
 
-router = APIRouter(prefix="/api/users", tags=["Users"])
+# Mounted under /api in main.py, so paths here start at /users.
+router = APIRouter(prefix="/users", tags=["Users"])
+
+# Must match LocaleConfig.supportedLanguages in the mobile app.
+SUPPORTED_LOCALES = {"en", "fr", "es", "pt", "hi", "ar"}
 
 
-@router.get('/me/settings')
-async def get_my_settings(current_user: User = Depends(get_current_user)):
+class UserSettings(BaseModel):
+    # BCP-47 language tag, e.g. "en" or "fr"; validated against SUPPORTED_LOCALES
+    preferred_locale: Optional[str] = Field(None, max_length=10)
+    # ISO 4217 currency code, e.g. "XAF", "USD"
+    preferred_currency: Optional[str] = Field(None, pattern=r"^[A-Z]{3}$")
+
+
+def _settings_of(user: User) -> dict:
     return {
-        'preferred_locale': current_user.preferred_locale,
-        'preferred_currency': current_user.preferred_currency,
+        "preferred_locale": user.preferred_locale,
+        "preferred_currency": user.preferred_currency,
     }
 
 
-@router.put('/me/settings')
+@router.get("/me/settings")
+async def get_my_settings(current_user: User = Depends(get_current_user)):
+    return _settings_of(current_user)
+
+
+@router.put("/me/settings")
 async def update_my_settings(
-    payload: dict,
+    payload: UserSettings,
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    try:
-        # Re-load user in this session to ensure it is attached
-        result = await session.execute(select(User).where(User.id == current_user.id))
-        user = result.scalar_one_or_none()
-        if not user:
-            raise HTTPException(status_code=404, detail='User not found')
+    changes = payload.model_dump(exclude_unset=True)
+    if "preferred_locale" in changes:
+        locale = changes["preferred_locale"]
+        if locale is not None:
+            base = locale.split("-")[0].split("_")[0].lower()
+            if base not in SUPPORTED_LOCALES:
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"Unsupported locale. Use one of: {', '.join(sorted(SUPPORTED_LOCALES))}",
+                )
+            locale = base
+        current_user.preferred_locale = locale
+    if "preferred_currency" in changes:
+        current_user.preferred_currency = changes["preferred_currency"]
 
-        if 'preferred_locale' in payload:
-            user.preferred_locale = payload.get('preferred_locale')
-        if 'preferred_currency' in payload:
-            user.preferred_currency = payload.get('preferred_currency')
-
-        await session.commit()
-        return {'status': 'ok'}
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail='Failed to update settings')
+    await session.commit()
+    return {"status": "ok", **_settings_of(current_user)}

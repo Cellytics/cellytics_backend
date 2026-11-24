@@ -1,3 +1,4 @@
+import logging
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -6,14 +7,18 @@ from uuid import UUID
 from database import get_session
 from models import User, Zone, Fellowship, SeniorCell, Cell
 from services.dashboard_service import DashboardService
+from services.notification_service import notify_user
 from utils.security import (
     ensure_fellowship_access,
     ensure_cell_access,
     ensure_senior_cell_access,
     ensure_zone_access,
     get_current_user,
+    require_roles,
 )
- 
+
+logger = logging.getLogger(__name__)
+
 router = APIRouter()
  
  
@@ -109,13 +114,9 @@ async def get_fellowship_dashboard(
  
     except HTTPException:
         raise
-    except Exception as e:
-        import traceback
-        import logging
-        logger = logging.getLogger(__name__)
-        logger.error(f"Dashboard error: {str(e)}")
-        logger.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=f"Failed to fetch dashboard: {str(e)}")
+    except Exception:
+        logger.exception("Fellowship dashboard failed: fellowship_id=%s", fellowship_id)
+        raise HTTPException(status_code=500, detail="Failed to fetch dashboard")
 
 
 @router.get("/dashboards/fellowship/{fellowship_id}/senior-cells")
@@ -195,40 +196,31 @@ async def ping_leader(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Send a notification to a senior cell or cell leader about unsubmitted report"""
-    try:
-        result = await session.execute(
-            select(Fellowship).where(Fellowship.id == fellowship_id)
-        )
-        fellowship = result.scalar_one_or_none()
- 
-        if not fellowship:
-            raise HTTPException(status_code=404, detail="Fellowship not found")
-        await ensure_fellowship_access(session, current_user, fellowship_id)
- 
-        # Get the leader
-        result = await session.execute(
-            select(User).where(User.id == leader_id)
-        )
-        leader = result.scalar_one_or_none()
- 
-        if not leader:
-            raise HTTPException(status_code=404, detail="Leader not found")
- 
-        # TODO: Implement FCM notification to leader
-        # For now, just return success
- 
-        return {
-            "message": f"Notification sent to {leader.name}",
-            "leader_id": str(leader_id),
-        }
- 
-    except HTTPException:
-        raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail="Failed to send notification")
- 
- 
+    """Remind a senior cell or cell leader in this fellowship to submit their report."""
+    require_roles(current_user, {"fellowship_pastor", "zonal_admin", "system_admin"})
+    fellowship = await session.get(Fellowship, fellowship_id)
+    if not fellowship:
+        raise HTTPException(status_code=404, detail="Fellowship not found")
+    await ensure_fellowship_access(session, current_user, fellowship_id)
+
+    leader = await session.get(User, leader_id)
+    if (not leader or not leader.is_active or leader.fellowship_id != fellowship_id
+            or leader.role not in {"senior_cell_leader", "cell_leader"}):
+        raise HTTPException(status_code=404, detail="Leader not found in this fellowship")
+
+    notification = await notify_user(
+        session, leader,
+        "Reminder: please submit this week's cell report.",
+        "submission_reminder",
+        title=fellowship.name,
+    )
+    return {
+        "message": f"Reminder sent to {leader.name}",
+        "leader_id": str(leader_id),
+        "pushed": notification.is_sent,
+    }
+
+
 @router.get("/dashboards/zone/{zone_id}")
 async def get_zone_dashboard(
     zone_id: UUID,

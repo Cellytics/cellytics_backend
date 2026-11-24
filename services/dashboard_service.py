@@ -5,7 +5,7 @@ from uuid import UUID
 from collections import defaultdict
  
 from models import Cell, CellReport, SeniorCell, Fellowship, Zone, User
-from utils.helpers import get_current_week
+from utils.helpers import get_current_week, local_today
  
  
 class DashboardService:
@@ -174,7 +174,7 @@ class DashboardService:
             return {}
  
         # Calculate date range based on period
-        today = date.today()
+        today = local_today()
         if period == "week":
             week_start, week_end = get_current_week()
             period_start = week_start
@@ -325,7 +325,7 @@ class DashboardService:
             return []
  
         # Get recent reports (last 2 weeks)
-        two_weeks_ago = date.today() - timedelta(days=14)
+        two_weeks_ago = local_today() - timedelta(days=14)
         result = await session.execute(
             select(CellReport).where(
                 CellReport.cell_id.in_(cell_ids),
@@ -339,7 +339,7 @@ class DashboardService:
                 latest_reports[report.cell_id] = report
  
         # Get previous period reports
-        four_weeks_ago = date.today() - timedelta(days=28)
+        four_weeks_ago = local_today() - timedelta(days=28)
         result = await session.execute(
             select(CellReport).where(
                 CellReport.cell_id.in_(cell_ids),
@@ -585,10 +585,15 @@ class DashboardService:
             total_finances = sum(float(r.finance_total or 0) for r in reports)
             submission_rate = (len(reports) / len(cells) * 100) if cells else 0
  
+            leader_name = sc.leader_name
+            if sc.leader_id:
+                leader_name = await session.scalar(select(User.name).where(User.id == sc.leader_id)) or leader_name
+
             senior_cells_data.append({
                 "id": str(sc.id),
                 "name": sc.name,
-                "leader_name": sc.leader_name or "Unassigned",
+                "login_code": sc.login_code,
+                "leader_name": leader_name or "Unassigned",
                 "total_cells": len(cells),
                 "cells_reported": len(reports),
                 "submission_rate": round(submission_rate, 1),
@@ -615,7 +620,7 @@ class DashboardService:
             return {}
  
         # Get date range
-        today = date.today()
+        today = local_today()
         if period == "week":
             week_start, week_end = get_current_week()
             period_start = week_start
