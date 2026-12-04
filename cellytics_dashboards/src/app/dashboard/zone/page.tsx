@@ -3,12 +3,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { Button } from '@/components/Button';
-import { CreateFellowshipModal } from '@/components/CreateFellowshipModal';
+import CreateUnitModal, { type CreateUnitResult, type CreateUnitValues } from '@/components/CreateUnitModal';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { SuccessAlert } from '@/components/SuccessAlert';
 import { useAuth } from '@/context/AuthContext';
-import { getErrorMessage } from '@/lib/api';
+import { useActiveZone } from '@/lib/useActiveZone';
+import { apiClient, getErrorMessage } from '@/lib/api';
 import { zoneService } from '@/lib/zoneService';
 import type { FellowshipSummary, ZoneExecutiveData } from '@/types/zone';
 
@@ -327,11 +328,10 @@ function FellowshipTable({ fellowships }: { fellowships: FellowshipSummary[] }) 
 
 export default function ZoneDashboard() {
   const { user } = useAuth();
-  const zoneId = user?.zone_id;
+  const { zoneId } = useActiveZone();
   const [data, setData] = useState<ZoneExecutiveData | null>(null);
   const [period, setPeriod] = useState<Period>('week');
   const [isLoading, setIsLoading] = useState(true);
-  const [isCreating, setIsCreating] = useState(false);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -370,22 +370,18 @@ export default function ZoneDashboard() {
     [periodView]
   );
 
-  const handleCreateFellowship = async (name: string, location?: string, leader_phone?: string) => {
-    if (!zoneId) return;
-    setIsCreating(true);
-    setError(null);
-
+  const handleCreateFellowship = async (values: CreateUnitValues): Promise<CreateUnitResult> => {
+    if (!zoneId) throw new Error('No zone selected');
     try {
-      const resp = await zoneService.createFellowship({ name, location, zone_id: zoneId, leader_phone });
-      setSuccessMessage(`Fellowship "${name}" created successfully.`);
+      const { data: created } = await apiClient.post<CreateUnitResult>('/api/admin/fellowships', {
+        ...values,
+        zone_id: zoneId,
+      });
+      setSuccessMessage(`Fellowship "${created.name}" created.`);
       await loadDashboard();
-      return resp;
+      return created;
     } catch (err) {
-      const message = getErrorMessage(err);
-      setError(message);
-      throw new Error(message);
-    } finally {
-      setIsCreating(false);
+      throw new Error(getErrorMessage(err));
     }
   };
 
@@ -578,12 +574,11 @@ export default function ZoneDashboard() {
         </div>
       </div>
 
-      <CreateFellowshipModal
+      <CreateUnitModal
+        kind="fellowship"
         isOpen={showCreateModal}
         onClose={() => setShowCreateModal(false)}
         onSubmit={handleCreateFellowship}
-        isLoading={isCreating}
-        error={error}
       />
     </div>
   );

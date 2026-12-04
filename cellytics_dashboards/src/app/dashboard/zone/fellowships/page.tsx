@@ -2,17 +2,16 @@
 
 import { useEffect, useState } from 'react';
 import { Button } from '@/components/Button';
-import { CreateFellowshipModal } from '@/components/CreateFellowshipModal';
+import CreateUnitModal, { type CreateUnitResult, type CreateUnitValues } from '@/components/CreateUnitModal';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { SuccessAlert } from '@/components/SuccessAlert';
-import { useAuth } from '@/context/AuthContext';
-import { getErrorMessage, API_BASE_URL } from '@/lib/api';
-import { AUTH_TOKEN_KEY } from '@/utils/constants';
+import { useActiveZone } from '@/lib/useActiveZone';
+import { apiClient, getErrorMessage } from '@/lib/api';
 import { zoneService } from '@/lib/zoneService';
 import type { FellowshipSummary, ZoneExecutiveData } from '@/types/zone';
 
-const formatMoney = (value: number) => `XAF ${Math.round(value).toLocaleString()}`;
+import { formatMoney } from '@/utils/format';
 
 function FellowshipEditor({
   fellowship,
@@ -121,8 +120,7 @@ function FellowshipDetails({ fellowship }: { fellowship: FellowshipSummary }) {
 }
 
 export default function FellowshipsPage() {
-  const { user } = useAuth();
-  const zoneId = user?.zone_id;
+  const { zoneId } = useActiveZone();
   const [data, setData] = useState<ZoneExecutiveData | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -156,20 +154,18 @@ export default function FellowshipsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [zoneId]);
 
-  const createFellowship = async (name: string, location?: string, leader_phone?: string) => {
-    if (!zoneId) return;
-    setIsSaving(true);
+  const createFellowship = async (values: CreateUnitValues): Promise<CreateUnitResult> => {
+    if (!zoneId) throw new Error('No zone selected');
     try {
-      const resp = await zoneService.createFellowship({ name, location, zone_id: zoneId, leader_phone });
-      setSuccess(`Fellowship "${name}" created successfully.`);
+      const { data: created } = await apiClient.post<CreateUnitResult>('/api/admin/fellowships', {
+        ...values,
+        zone_id: zoneId,
+      });
+      setSuccess(`Fellowship "${created.name}" created.`);
       await load();
-      return resp;
+      return created;
     } catch (err) {
-      const message = getErrorMessage(err);
-      setError(message);
-      throw new Error(message);
-    } finally {
-      setIsSaving(false);
+      throw new Error(getErrorMessage(err));
     }
   };
 
@@ -177,13 +173,15 @@ export default function FellowshipsPage() {
     setIsSaving(true);
     setError(null);
     try {
-      const response = await fetch(`${API_BASE_URL}/api/admin/fellowships/${fellowshipId}/regenerate-code?cascade=${cascade}`, {
-        method: 'PATCH',
-        headers: { 'Authorization': `Bearer ${localStorage.getItem(AUTH_TOKEN_KEY)}` },
-      });
-      if (!response.ok) throw new Error('Failed to regenerate code');
-      const result = await response.json();
-      setSuccess(`Login code regenerated: ${result.login_code}`);
+      const { data: result } = await apiClient.patch<{ login_code: string }>(
+        `/api/admin/fellowships/${fellowshipId}/regenerate-code`,
+        null,
+        { params: { cascade } }
+      );
+      setSuccess(
+        `New fellowship login code: ${result.login_code}.` +
+          (cascade ? ' Its senior cells and cells also have new codes; share them with their leaders.' : '')
+      );
       await load();
     } catch (err) {
       setError(getErrorMessage(err));
@@ -209,7 +207,9 @@ export default function FellowshipsPage() {
   };
 
   const deleteFellowship = async (fellowship: FellowshipSummary) => {
-    const confirmed = window.confirm(`Delete ${fellowship.name}? This will only work if the backend allows deletion.`);
+    const confirmed = window.confirm(
+      `Delete ${fellowship.name}? A fellowship can only be deleted once it has no senior cells.`
+    );
     if (!confirmed) return;
 
     setIsSaving(true);
@@ -267,6 +267,9 @@ export default function FellowshipsPage() {
                     <div>
                       <h2 className="text-xl font-semibold text-navy">{fellowship.name}</h2>
                       <p className="text-sm text-slate-500">{fellowship.location || 'No location set'}</p>
+                      {fellowship.login_code && (
+                        <p className="mt-1 font-mono text-xs text-slate-600">Login code: {fellowship.login_code}</p>
+                      )}
                       <p className="mt-2 text-sm text-slate-700">
                         Pastor: {fellowship.pastor_name || 'Not assigned'}
                         {fellowship.pastor_phone ? ` (${fellowship.pastor_phone})` : ''}
@@ -283,10 +286,13 @@ export default function FellowshipsPage() {
                         Delete
                       </Button>
                       <Button variant="secondary" onClick={() => {
-                        const cascade = window.confirm('Also regenerate child senior-cells and cells? Click OK to cascade.');
+                        if (!window.confirm(`Issue a new login code for ${fellowship.name}? The old code stops working immediately.`)) return;
+                        const cascade = window.confirm(
+                          'Also issue new codes for all of its senior cells and cells? Choose OK only if those codes may have leaked.'
+                        );
                         regenerateFellowship(fellowship.id, cascade);
                       }}>
-                        Regenerate Code
+                        New Code
                       </Button>
                     </div>
                   </div>
@@ -333,12 +339,11 @@ export default function FellowshipsPage() {
         )}
       </div>
 
-      <CreateFellowshipModal
+      <CreateUnitModal
+        kind="fellowship"
         isOpen={showCreate}
         onClose={() => setShowCreate(false)}
         onSubmit={createFellowship}
-        isLoading={isSaving}
-        error={error}
       />
     </div>
   );

@@ -1,106 +1,84 @@
-# auth.py - Authentication Service
+# auth.py - PIN hashing, PIN policy and JWT handling
 
-import os
-from datetime import datetime, timedelta
-from typing import Optional, Dict, Any
-from uuid import UUID
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Optional
+
 import jwt
 from passlib.context import CryptContext
-from dotenv import load_dotenv
 
-load_dotenv()
+from config import get_settings
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# CONFIGURATION
-# ═══════════════════════════════════════════════════════════════════════════════
-
-# Security
-SECRET_KEY = os.getenv("JWT_SECRET_KEY", "your-super-secret-key-change-in-production")
 ALGORITHM = "HS256"
-ACCESS_TOKEN_EXPIRE_DAYS = 30
+PIN_LENGTH = 6
 
-# Password context for bcrypt
-pwd_context = CryptContext(
-    schemes=["bcrypt"],
-    deprecated="auto",
-    bcrypt__rounds=12,
-)
+# 12 rounds in every real environment; the test suite lowers it for speed.
+_BCRYPT_ROUNDS = 4 if get_settings().environment.lower() == "test" else 12
+pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto", bcrypt__rounds=_BCRYPT_ROUNDS)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# PIN HASHING
+# PINS
 # ═══════════════════════════════════════════════════════════════════════════════
 
 def hash_pin(pin: str) -> str:
-    """Hash a PIN using bcrypt"""
     return pwd_context.hash(pin)
 
 
-def verify_pin(pin: str, pin_hash: str) -> bool:
-    """Verify a PIN against its hash"""
+def verify_pin(pin: str, pin_hash: Optional[str]) -> bool:
+    if not pin_hash:
+        return False
     try:
         return pwd_context.verify(pin, pin_hash)
-    except:
+    except (ValueError, TypeError):
+        # Malformed or unknown hash format
         return False
 
 
+def is_weak_pin(pin: str) -> bool:
+    """Reject PINs that are trivially guessable."""
+    if len(set(pin)) == 1:  # 000000, 111111, ...
+        return True
+    digits = [int(c) for c in pin]
+    steps = {b - a for a, b in zip(digits, digits[1:])}
+    if steps in ({1}, {-1}):  # 123456, 654321, ...
+        return True
+    if pin[:3] == pin[3:] or pin[:2] * 3 == pin:  # 123123, 121212
+        return True
+    return False
+
+
+def generate_pin() -> str:
+    """Random 6-digit PIN that passes the weak-PIN policy."""
+    while True:
+        pin = f"{secrets.randbelow(10 ** PIN_LENGTH):0{PIN_LENGTH}d}"
+        if not is_weak_pin(pin):
+            return pin
+
+
 # ═══════════════════════════════════════════════════════════════════════════════
-# JWT TOKEN MANAGEMENT
+# JWT
 # ═══════════════════════════════════════════════════════════════════════════════
+#
+# Tokens carry the user's token_version ("ver"). Changing or resetting a PIN, or
+# deactivating a user, bumps token_version, which invalidates every token issued
+# before it.
 
-def create_access_token(
-    subject: str,  # Usually user_id
-    expires_delta: Optional[timedelta] = None
-) -> str:
-    """Create JWT access token"""
-    if expires_delta is None:
-        expires_delta = timedelta(days=ACCESS_TOKEN_EXPIRE_DAYS)
-
-    expire = datetime.utcnow() + expires_delta
-    to_encode = {
-        "sub": str(subject),
-        "exp": expire,
-        "iat": datetime.utcnow(),
-    }
-
-    encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
-    return encoded_jwt
+def create_access_token(subject: str, token_version: int = 0,
+                        expires_delta: Optional[timedelta] = None) -> str:
+    settings = get_settings()
+    now = datetime.now(timezone.utc)
+    expire = now + (expires_delta or timedelta(hours=settings.access_token_expire_hours))
+    payload = {"sub": str(subject), "ver": int(token_version), "iat": now, "exp": expire}
+    return jwt.encode(payload, settings.jwt_secret_key, algorithm=ALGORITHM)
 
 
-def verify_token(token: str) -> Optional[Dict[str, Any]]:
-    """Verify JWT token and return payload"""
+def decode_token(token: str) -> Optional[Dict[str, Any]]:
+    """Return the token payload, or None if it is invalid or expired."""
     try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        return payload
-    except jwt.ExpiredSignatureError:
-        return None
+        payload = jwt.decode(token, get_settings().jwt_secret_key, algorithms=[ALGORITHM])
     except jwt.InvalidTokenError:
         return None
-
-
-def decode_token(token: str) -> Optional[str]:
-    """Decode token and return user_id (subject)"""
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        user_id: str = payload.get("sub")
-        if user_id is None:
-            return None
-        return user_id
-    except jwt.ExpiredSignatureError:
+    if not payload.get("sub"):
         return None
-    except jwt.InvalidTokenError:
-        return None
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# DEFAULT PIN FOR NEW USERS
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def get_default_pin() -> str:
-    """Get default PIN for new users"""
-    return "123456"
-
-
-def hash_default_pin() -> str:
-    """Get hashed default PIN"""
-    return hash_pin(get_default_pin())
+    return payload

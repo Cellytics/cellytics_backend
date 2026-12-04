@@ -8,8 +8,7 @@ import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { SuccessAlert } from '@/components/SuccessAlert';
 import { useAuth } from '@/context/AuthContext';
-import { API_BASE_URL } from '@/lib/api';
-import { AUTH_TOKEN_KEY } from '@/utils/constants';
+import { apiClient, downloadFile, getErrorMessage } from '@/lib/api';
 import { useParams } from 'next/navigation';
 
 type Period = 'week' | 'month' | 'year' | 'all';
@@ -243,23 +242,13 @@ export default function FellowshipDashboardPage() {
     setIsLoading(true);
     setError(null);
     try {
-      const response = await fetch(
-        `${API_BASE_URL}/api/dashboards/fellowship/${fellowshipId}?period=${period}`,
-        {
-          headers: {
-            'Authorization': `Bearer ${localStorage.getItem(AUTH_TOKEN_KEY)}`,
-          },
-        }
+      const { data: dashboardData } = await apiClient.get<FellowshipDashboardData>(
+        `/api/dashboards/fellowship/${fellowshipId}`,
+        { params: { period } }
       );
-
-      if (!response.ok) {
-        throw new Error('Failed to load dashboard');
-      }
-
-      const dashboardData = await response.json();
       setData(dashboardData);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Failed to load dashboard');
+      setError(getErrorMessage(err));
     } finally {
       setIsLoading(false);
     }
@@ -301,6 +290,28 @@ export default function FellowshipDashboardPage() {
           period={period}
           onPeriodChange={setPeriod}
         />
+
+        <div className="mb-5 flex flex-wrap justify-end gap-2">
+          <Link href={`/dashboard/fellowship/${fellowshipId}/cells`}>
+            <Button variant="secondary">Cells &amp; reports</Button>
+          </Link>
+          <Button
+            variant="secondary"
+            onClick={async () => {
+              try {
+                await downloadFile(
+                  '/api/reports/export.csv',
+                  { fellowship_id: fellowshipId, date_from: data.period_start, date_to: data.period_end },
+                  `${data.fellowship_name}-reports.csv`
+                );
+              } catch (err) {
+                setError(getErrorMessage(err));
+              }
+            }}
+          >
+            Export CSV
+          </Button>
+        </div>
 
         <div className="mb-5 grid gap-3 md:grid-cols-3 lg:grid-cols-4">
           <StatTile label="Total Cells" value={stats.total_cells} />

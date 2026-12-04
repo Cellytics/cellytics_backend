@@ -12,13 +12,11 @@ export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost
 export const AUTH_TOKEN_KEY = 'auth_token';
 export const USER_KEY = 'user';
 
-// Dashboard routes based on role
-export const DASHBOARD_ROUTES: Record<string, string> = {
-  cell_leader: '/dashboard/cell-leader',
-  senior_cell_leader: '/dashboard/senior-cell',
-  fellowship_pastor: '/dashboard/fellowship',
-  zonal_admin: '/dashboard/zone',
-};
+// Key for the zone a system admin is currently viewing
+export const ACTIVE_ZONE_KEY = 'active_zone_id';
+
+// Roles that use the web dashboard. Cell and senior cell leaders use the mobile app.
+export const ZONE_ROLES = ['zonal_admin', 'zonal_pastor', 'system_admin'] as const;
 
 // Colors from Tailwind config
 export const COLORS = {
@@ -30,12 +28,13 @@ export const COLORS = {
 };
 
 // Public routes (routes that don't require authentication)
-export const PUBLIC_ROUTES = ['/', '/login'];
+export const PUBLIC_ROUTES = ['/', '/login', '/change-pin'];
 
 // Auth endpoints
 export const AUTH_ENDPOINTS = {
   login: '/api/auth/login',
-  logout: '/api/auth/logout',
+  me: '/api/auth/me',
+  changePin: '/api/auth/change-pin',
 };
 
 // Dashboard endpoints - these match your FastAPI routes

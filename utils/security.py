@@ -2,12 +2,15 @@ from typing import Iterable, Optional
 from uuid import UUID
 
 from fastapi import Depends, Header, HTTPException
-from sqlalchemy import select
+from sqlalchemy import false, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from auth import decode_token
+from config import get_settings
 from database import get_session
 from models import Cell, CellReport, Fellowship, SeniorCell, User, Zone
+
+PIN_CHANGE_REQUIRED = "PIN_CHANGE_REQUIRED"
 
 
 SYSTEM_ROLES = {"system_admin"}
@@ -17,37 +20,53 @@ SENIOR_CELL_ROLES = {"senior_cell_leader"}
 CELL_ROLES = {"cell_leader"}
 
 
-async def get_current_user(
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(
+        status_code=401, detail=detail, headers={"WWW-Authenticate": "Bearer"}
+    )
+
+
+async def get_authenticated_user(
     authorization: Optional[str] = Header(None),
     session: AsyncSession = Depends(get_session),
 ) -> User:
-    """Extract the active user from the bearer token."""
+    """Resolve the user from the bearer token, without the PIN-change gate.
+
+    Use only for endpoints a user must reach before choosing their own PIN
+    (changing the PIN, fetching their profile). Everything else should depend
+    on get_current_user.
+    """
     if not authorization:
-        raise HTTPException(status_code=401, detail="No authorization header")
+        raise _unauthorized("Not authenticated")
+
+    scheme, _, token = authorization.partition(" ")
+    if scheme.lower() != "bearer" or not token.strip():
+        raise _unauthorized("Invalid authorization header")
+
+    payload = decode_token(token.strip())
+    if not payload:
+        raise _unauthorized("Invalid or expired token")
 
     try:
-        scheme, token = authorization.split()
-        if scheme.lower() != "bearer":
-            raise ValueError
-    except (ValueError, IndexError):
-        raise HTTPException(status_code=401, detail="Invalid auth header")
-
-    user_id = decode_token(token)
-    if not user_id:
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    try:
-        user_uuid = UUID(user_id)
-    except ValueError:
-        raise HTTPException(status_code=401, detail="Invalid token")
+        user_uuid = UUID(payload["sub"])
+    except (ValueError, TypeError):
+        raise _unauthorized("Invalid or expired token")
 
     result = await session.execute(
-        select(User).where(User.id == user_uuid, User.is_active == True)
+        select(User).where(User.id == user_uuid, User.is_active.is_(True))
     )
     user = result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(status_code=401, detail="User not found")
+    if not user or payload.get("ver", 0) != (user.token_version or 0):
+        # Unknown, deactivated, or the token was revoked by a PIN change/reset
+        raise _unauthorized("Invalid or expired token")
 
+    return user
+
+
+async def get_current_user(user: User = Depends(get_authenticated_user)) -> User:
+    """The active user, who must already have chosen their own PIN."""
+    if user.must_change_pin and get_settings().require_pin_change:
+        raise HTTPException(status_code=403, detail=PIN_CHANGE_REQUIRED)
     return user
 
 
@@ -220,7 +239,7 @@ def scoped_zone_query(query, user: User):
         return query
     if user.zone_id:
         return query.where(Zone.id == user.zone_id)
-    return query.where(False)
+    return query.where(false())
 
 
 def scoped_fellowship_query(query, user: User):
@@ -230,7 +249,7 @@ def scoped_fellowship_query(query, user: User):
         return query.where(Fellowship.zone_id == user.zone_id)
     if user.fellowship_id:
         return query.where(Fellowship.id == user.fellowship_id)
-    return query.where(False)
+    return query.where(false())
 
 
 def scoped_senior_cell_query(query, user: User):
@@ -244,7 +263,7 @@ def scoped_senior_cell_query(query, user: User):
         return query.where(SeniorCell.fellowship_id == user.fellowship_id)
     if user.senior_cell_id:
         return query.where(SeniorCell.id == user.senior_cell_id)
-    return query.where(False)
+    return query.where(false())
 
 
 def scoped_cell_query(query, user: User):
@@ -264,7 +283,7 @@ def scoped_cell_query(query, user: User):
         return query.where(Cell.senior_cell_id == user.senior_cell_id)
     if user.cell_id:
         return query.where(Cell.id == user.cell_id)
-    return query.where(False)
+    return query.where(false())
 
 
 def scoped_report_query(query, user: User):
@@ -289,4 +308,21 @@ def scoped_report_query(query, user: User):
         )
     if user.cell_id:
         return query.where(CellReport.cell_id == user.cell_id)
-    return query.where(False)
+    return query.where(false())
+
+
+def report_scope_filter(user: User):
+    """WHERE clause limiting reports to the user's scope.
+
+    For queries that already join CellReport -> Cell -> SeniorCell -> Fellowship
+    (see routers/reports.py). Returns None for unrestricted users.
+    """
+    if user.role in SYSTEM_ROLES:
+        return None
+    if user.role in ZONE_ROLES:
+        return Fellowship.zone_id == user.zone_id if user.zone_id else false()
+    if user.role in FELLOWSHIP_ROLES:
+        return SeniorCell.fellowship_id == user.fellowship_id if user.fellowship_id else false()
+    if user.role in SENIOR_CELL_ROLES:
+        return Cell.senior_cell_id == user.senior_cell_id if user.senior_cell_id else false()
+    return CellReport.cell_id == user.cell_id if user.cell_id else false()

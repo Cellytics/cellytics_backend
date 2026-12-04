@@ -7,8 +7,7 @@ import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Button } from '@/components/Button';
 import { useAuth } from '@/context/AuthContext';
-import { API_BASE_URL } from '@/lib/api';
-import { AUTH_TOKEN_KEY } from '@/utils/constants';
+import { apiClient, getErrorMessage } from '@/lib/api';
 
 interface CellData {
   id: string;
@@ -56,22 +55,12 @@ export default function SeniorCellDetailsPage() {
       setIsLoading(true);
       setError(null);
       try {
-        const response = await fetch(
-          `${API_BASE_URL}/api/dashboards/senior-cell/${seniorCellId}/details`,
-          {
-            headers: {
-              'Authorization': `Bearer ${localStorage.getItem(AUTH_TOKEN_KEY)}`,
-            },
-          }
+        const { data: result } = await apiClient.get<SeniorCellDetailsResponse>(
+          `/api/dashboards/senior-cell/${seniorCellId}/details`
         );
-        if (!response.ok) {
-          throw new Error('Failed to load senior cell details');
-        }
-
-        const result = await response.json();
         setData(result);
       } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load senior cell details');
+        setError(getErrorMessage(err));
       } finally {
         setIsLoading(false);
       }

@@ -1,39 +1,51 @@
+# ── Secrets ──────────────────────────────────────────────────────────────────
+# Never commit real credentials. Copy .env.example to .env and fill it in.
 .env
+.env.*
+!.env.example
+!.env.*.example
+
+# Generated credential exports (names, phones, PINs)
+outputs/
+
+# ── Python ───────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+*.egg-info/
+*.egg
+pip-wheel-metadata/
+
+# ── Build artefacts ──────────────────────────────────────────────────────────
+*.apk
+*.aab
+*.exe
+*.bat
+
+# ── Mobile app (separate repository) ─────────────────────────────────────────
 /cellytics_mobile
 
-__pycache__/
-                *.py[cod]
-                *$py.class
-                
-                # Virtual environment
-                venv/
-                .env
-                .env.*      # optional if you use .env.local etc
-                
-                # Editor/IDE files
-                .vscode/
-                .idea/
-                *.sublime-workspace
-                *.sublime-project
-                
-                # OS files
-                Thumbs.db
-                .DS_Store
-                desktop.ini
+# ── Editor / OS ──────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.sublime-workspace
+*.sublime-project
+Thumbs.db
+.DS_Store
+desktop.ini
 
-                .exe
-                .bat
-                
-                # Python packaging/build artifacts
-                build/
-                dist/
-                *.egg-info/
-                *.egg
-                pip-wheel-metadata/
-                
-                # logs and temporary files
-                *.log
-                *.tmp
-                *.bak
-                *.swp
-                *.swo
+# ── Logs & temp ──────────────────────────────────────────────────────────────
+*.log
+*.tmp
+*.bak
+*.swp
+*.swo

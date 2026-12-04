@@ -5,14 +5,14 @@ import Link from 'next/link';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Button } from '@/components/Button';
-import CreateSeniorCellModal from '@/components/CreateSeniorCellModal';
+import CreateUnitModal, { type CreateUnitResult, type CreateUnitValues } from '@/components/CreateUnitModal';
 import { useAuth } from '@/context/AuthContext';
-import { API_BASE_URL } from '@/lib/api';
-import { AUTH_TOKEN_KEY } from '@/utils/constants';
+import { apiClient, getErrorMessage } from '@/lib/api';
 
 interface SeniorCellData {
   id: string;
   name: string;
+  login_code?: string | null;
   leader_name: string | null;
   total_cells: number;
   cells_reported: number;
@@ -45,6 +45,9 @@ function SeniorCellCard({ cell, fellowshipId }: { cell: SeniorCellData; fellowsh
         <div>
           <h3 className="font-semibold text-navy">{cell.name}</h3>
           <p className="text-xs text-slate-500">{cell.leader_name}</p>
+          {cell.login_code && (
+            <p className="mt-1 font-mono text-xs text-slate-600">Code: {cell.login_code}</p>
+          )}
         </div>
         <span className={`rounded-full px-3 py-1 text-xs font-bold ${statusColors[status]}`}>
           {Math.round(cell.submission_rate)}%
@@ -86,38 +89,49 @@ export default function SeniorCellsPage({ params }: { params: { id: string } }) 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [showCreate, setShowCreate] = useState(false);
-  const [isCreating, setIsCreating] = useState(false);
+
+  const loadSeniorCells = async () => {
+    setError(null);
+    try {
+      const { data: result } = await apiClient.get<SeniorCellsResponse>(
+        `/api/dashboards/fellowship/${fellowshipId}/senior-cells`
+      );
+      setData(result);
+    } catch (err) {
+      setError(getErrorMessage(err));
+    } finally {
+      setIsLoading(false);
+    }
+  };
 
   useEffect(() => {
     if (!fellowshipId) return;
-
-    const loadSeniorCells = async () => {
-      setIsLoading(true);
-      setError(null);
-      try {
-        const response = await fetch(
-          `${API_BASE_URL}/api/dashboards/fellowship/${fellowshipId}/senior-cells`,
-          {
-            headers: {
-              'Authorization': `Bearer ${localStorage.getItem(AUTH_TOKEN_KEY)}`,
-            },
-          }
-        );
-        if (!response.ok) {
-          throw new Error('Failed to load senior cells');
-        }
-
-        const result = await response.json();
-        setData(result);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to load senior cells');
-      } finally {
-        setIsLoading(false);
-      }
-    };
-
+    setIsLoading(true);
     loadSeniorCells();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fellowshipId]);
+
+  const createSeniorCell = async (values: CreateUnitValues): Promise<CreateUnitResult> => {
+    try {
+      const { data: result } = await apiClient.post<CreateUnitResult>('/api/admin/senior-cells', {
+        ...values,
+        fellowship_id: fellowshipId,
+      });
+      await loadSeniorCells();
+      return result;
+    } catch (err) {
+      throw new Error(getErrorMessage(err));
+    }
+  };
+
+  const createModal = (
+    <CreateUnitModal
+      kind="senior_cell"
+      isOpen={showCreate}
+      onClose={() => setShowCreate(false)}
+      onSubmit={createSeniorCell}
+    />
+  );
 
   if (authLoading || isLoading) {
     return (
@@ -144,6 +158,7 @@ export default function SeniorCellsPage({ params }: { params: { id: string } }) 
             <Button onClick={() => setShowCreate(true)}>Create Senior Cell</Button>
           </div>
         </div>
+        {createModal}
       </div>
     );
   }
@@ -170,33 +185,7 @@ export default function SeniorCellsPage({ params }: { params: { id: string } }) 
           ))}
         </div>
       </div>
-      <CreateSeniorCellModal
-        isOpen={showCreate}
-        onClose={() => setShowCreate(false)}
-        onSubmit={async (name: string, leader_phone?: string) => {
-          if (!fellowshipId) throw new Error('Missing fellowship');
-          setIsCreating(true);
-          try {
-            const response = await fetch(`${API_BASE_URL}/api/admin/senior-cells`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ name, fellowship_id: fellowshipId, leader_phone }),
-            });
-            if (!response.ok) {
-              const text = await response.text();
-              throw new Error(text || 'Failed to create senior cell');
-            }
-            const result = await response.json();
-            await (async () => {
-              setData((prev) => prev ? { ...prev, senior_cells: [...prev.senior_cells, { id: result.id, name: result.name, leader_name: null, total_cells: 0, cells_reported: 0, submission_rate: 0, total_attendance: 0, total_souls_won: 0, total_finances: 0 } ] } : prev);
-            })();
-            return result;
-          } finally {
-            setIsCreating(false);
-          }
-        }}
-        isLoading={isCreating}
-      />
+      {createModal}
     </div>
   );
 }

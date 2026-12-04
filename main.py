@@ -1,152 +1,151 @@
-# main.py - Clean, thin application entry point
-# All business logic moved to routers/ and services/
+# main.py - Application entry point. Business logic lives in routers/ and services/.
 
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.openapi.utils import get_openapi
 import logging
-from datetime import datetime
+from contextlib import asynccontextmanager
+
 import httpx
 from apscheduler.schedulers.background import BackgroundScheduler
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.utils import get_openapi
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
 
-from database import close_db, ensure_user_preferences_columns
+from config import get_settings
+from database import AsyncSessionLocal, close_db
+from routers import admin, auth, dashboards, notifications, public, reports, uploads, users
+from utils.helpers import utcnow
 
-# Import routers
-from routers import auth, admin, reports, dashboards, notifications, uploads
-from routers import users
+settings = get_settings()
+
+logging.basicConfig(
+    level=settings.log_level.upper(),
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
+logger = logging.getLogger("cellytics")
+
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# SETUP
+# KEEP-ALIVE (Render free tier sleeps after ~15 min idle)
 # ═══════════════════════════════════════════════════════════════════════════════
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger(__name__)
-
-# Initialize background scheduler for keep-alive pings
 scheduler = BackgroundScheduler()
-RENDER_BACKEND_URL = "https://cellytics-yvet.onrender.com"
+
+
+def ping_keepalive() -> None:
+    try:
+        response = httpx.get(f"{settings.keepalive_url.rstrip('/')}/health", timeout=10)
+        if response.status_code != 200:
+            logger.warning("Keep-alive ping returned %s", response.status_code)
+    except Exception as e:  # never let the scheduler thread die
+        logger.warning("Keep-alive ping failed: %s", e)
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    logger.info("Cellytics API starting (environment=%s)", settings.environment)
+    if settings.keepalive_url and not scheduler.running:
+        scheduler.add_job(ping_keepalive, "interval", minutes=5, id="keep_alive_ping")
+        scheduler.start()
+        logger.info("Keep-alive ping enabled for %s", settings.keepalive_url)
+    yield
+    if scheduler.running:
+        scheduler.shutdown(wait=False)
+    await close_db()
+
 
 app = FastAPI(
-    title="BLW Cell Reporting System",
-    description="Mobile-first cell report & dashboard system",
-    version="1.0.0",
+    title="Cellytics API",
+    description="Cell reporting and dashboards for BLW cell ministry",
+    version="1.1.0",
+    lifespan=lifespan,
+    # Interactive docs are handy in development but advertise the whole API.
+    docs_url=None if settings.is_production else "/docs",
+    redoc_url=None if settings.is_production else "/redoc",
+    openapi_url=None if settings.is_production else "/openapi.json",
     swagger_ui_parameters={"persistAuthorization": True},
 )
 
-# CORS
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-    "http://localhost:3000",
-    "http://localhost:3001",
-    "https://cellytics-backend.vercel.app/",],
-allow_origin_regex=r"https://.*\.vercel\.app",
-    # allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=settings.cors_origin_list,
+    allow_origin_regex=settings.cors_origin_regex,
+    # Auth uses a bearer header, not cookies, so credentials aren't needed.
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept", "Accept-Language"],
 )
 
 
-# ═══════════════════════════════════════════════════════════════════════════════
-# SWAGGER
-# ═══════════════════════════════════════════════════════════════════════════════
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    if settings.is_production:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception(request: Request, exc: Exception):
+    # Log the full error server-side; never leak internals to clients.
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return JSONResponse(status_code=500, content={"detail": "Internal server error"})
+
 
 def custom_openapi():
     if app.openapi_schema:
         return app.openapi_schema
     schema = get_openapi(
-        title=app.title,
-        version=app.version,
-        description=app.description,
-        routes=app.routes,
+        title=app.title, version=app.version, description=app.description, routes=app.routes
     )
-    schema["components"]["securitySchemes"] = {
-        "BearerAuth": {
-            "type": "http",
-            "scheme": "bearer",
-            "bearerFormat": "JWT",
-        }
+    schema.setdefault("components", {})["securitySchemes"] = {
+        "BearerAuth": {"type": "http", "scheme": "bearer", "bearerFormat": "JWT"}
     }
     schema["security"] = [{"BearerAuth": []}]
     app.openapi_schema = schema
-    return app.openapi_schema
+    return schema
+
 
 app.openapi = custom_openapi
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# KEEP-ALIVE PINGER (for Render free tier)
-# ═══════════════════════════════════════════════════════════════════════════════
-
-def ping_render_backend():
-    """Ping Render backend every 5 mins to keep it alive"""
-    try:
-        response = httpx.get(f"{RENDER_BACKEND_URL}/health", timeout=10)
-        if response.status_code == 200:
-            logger.info("✅ Keep-alive ping successful")
-        else:
-            logger.warning(f"⚠️ Keep-alive ping got status {response.status_code}")
-    except Exception as e:
-        logger.error(f"❌ Keep-alive ping failed: {str(e)}")
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# LIFECYCLE
-# ═══════════════════════════════════════════════════════════════════════════════
-
-@app.on_event("startup")
-async def startup():
-    logger.info("🚀 BLW Cell Track API starting...")
-    await ensure_user_preferences_columns()
-    logger.info("✅ Ensured user preference columns exist")
-    # Start background scheduler to keep Render backend alive
-    if not scheduler.running:
-        scheduler.add_job(ping_render_backend, 'interval', minutes=5, id='keep_alive_ping')
-        scheduler.start()
-        logger.info("📡 Keep-alive pinger started (every 5 minutes)")
-
-@app.on_event("shutdown")
-async def shutdown():
-    logger.info("🛑 Shutting down...")
-    if scheduler.running:
-        scheduler.shutdown()
-        logger.info("📡 Keep-alive pinger stopped")
-    await close_db()
-
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# HEALTH CHECK
+# HEALTH
 # ═══════════════════════════════════════════════════════════════════════════════
 
 @app.get("/", tags=["Health"])
 async def root():
-    return {
-        "message": "BLW Cell Reporting API",
-        "version": "1.0.0",
-        "status": "running",
-        "docs": "/docs",
-    }
+    return {"message": "Cellytics API", "version": app.version, "status": "running"}
+
 
 @app.get("/health", tags=["Health"])
 async def health_check():
-    return {
-        "status": "ok",
-        "timestamp": datetime.utcnow().isoformat(),
-    }
+    """Liveness: the process is up. Cheap; used by the keep-alive ping."""
+    return {"status": "ok", "timestamp": utcnow().isoformat()}
+
+
+@app.get("/health/ready", tags=["Health"])
+async def readiness_check():
+    """Readiness: the database is reachable."""
+    try:
+        async with AsyncSessionLocal() as session:
+            await session.execute(text("SELECT 1"))
+    except Exception:
+        logger.exception("Readiness check failed")
+        return JSONResponse(status_code=503, content={"status": "unavailable"})
+    return {"status": "ok"}
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# INCLUDE ROUTERS
+# ROUTERS
 # ═══════════════════════════════════════════════════════════════════════════════
 
-
-from routers.public import router as public_router
- 
-app.include_router(public_router)   
-
-
-
+app.include_router(public.router)  # /api/public/* — no auth
 app.include_router(auth.router, prefix="/api", tags=["Auth"])
 app.include_router(admin.router, prefix="/api", tags=["Admin"])
 app.include_router(reports.router, prefix="/api", tags=["Reports"])
@@ -154,20 +153,3 @@ app.include_router(dashboards.router, prefix="/api", tags=["Dashboards"])
 app.include_router(notifications.router, prefix="/api", tags=["Notifications"])
 app.include_router(uploads.router, prefix="/api", tags=["Uploads"])
 app.include_router(users.router, prefix="/api", tags=["Users"])
-
-# ═══════════════════════════════════════════════════════════════════════════════
-# That's it! Everything else is in routers/ and services/
-# ═══════════════════════════════════════════════════════════════════════════════
-
-
-
-
-
-
-
-
-
-
-
-
-

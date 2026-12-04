@@ -1,121 +1,127 @@
 /**
  * AUTH CONTEXT
- * 
- * This is the global auth state for the entire app.
- * It handles:
- * - Storing the current user
- * - Login/logout logic
- * - Token persistence
- * - Loading and error states
- * 
- * HOW IT WORKS:
- * 1. Wrap your app with <AuthProvider> in layout.tsx
- * 2. Use const { user, isAuthenticated } = useAuth() anywhere in your app
- * 3. Automatically redirects to login if not authenticated
+ *
+ * Global auth state: the signed-in user, login/logout, and PIN change.
+ *
+ * - On load, a saved session is re-validated against GET /api/auth/me so a
+ *   revoked or expired token signs the user out instead of half-working.
+ * - The API client emits events when the server rejects the token or demands
+ *   a PIN change; this provider reacts by signing out or routing to /change-pin.
  */
 
 'use client';
 
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { apiClient, getErrorMessage } from '@/lib/api';
+import React, { createContext, useCallback, useContext, useEffect, useState, ReactNode } from 'react';
+import { useRouter } from 'next/navigation';
+import { AUTH_EVENT, apiClient, getErrorMessage, type AuthEventDetail } from '@/lib/api';
 import { AUTH_ENDPOINTS, AUTH_TOKEN_KEY, USER_KEY } from '@/utils/constants';
-import type { User, AuthContextType, LoginRequest, LoginResponse } from '@/types/auth';
+import type { AuthContextType, LoginRequest, LoginResponse, User } from '@/types/auth';
 
-// Create the context (this is where the data lives)
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-/**
- * AUTH PROVIDER COMPONENT
- * 
- * Wrap your app with this to provide auth context to all children.
- */
+const saveSession = (token: string, user: User) => {
+  localStorage.setItem(AUTH_TOKEN_KEY, token);
+  localStorage.setItem(USER_KEY, JSON.stringify(user));
+};
+
+const clearSession = () => {
+  localStorage.removeItem(AUTH_TOKEN_KEY);
+  localStorage.removeItem(USER_KEY);
+};
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const router = useRouter();
 
-  /**
-   * EFFECT: Run on mount
-   * 
-   * Check if user is already logged in (token in localStorage)
-   * If yes, restore the user session
-   */
+  // Restore and re-validate a saved session
   useEffect(() => {
-    const restoreSession = () => {
+    const restore = async () => {
+      const token = localStorage.getItem(AUTH_TOKEN_KEY);
+      if (!token) {
+        setIsLoading(false);
+        return;
+      }
       try {
-        // Check if we have a saved token and user
-        const savedToken = localStorage.getItem(AUTH_TOKEN_KEY);
-        const savedUser = localStorage.getItem(USER_KEY);
-
-        if (savedToken && savedUser) {
-          // Parse and restore user
-          setUser(JSON.parse(savedUser));
-        }
-      } catch (err) {
-        console.error('Error restoring session:', err);
-        // Clear corrupted data
-        localStorage.removeItem(AUTH_TOKEN_KEY);
-        localStorage.removeItem(USER_KEY);
+        const cached = localStorage.getItem(USER_KEY);
+        if (cached) setUser(JSON.parse(cached));
+        const { data } = await apiClient.get<User>(AUTH_ENDPOINTS.me);
+        localStorage.setItem(USER_KEY, JSON.stringify(data));
+        setUser(data);
+      } catch {
+        // 401 is handled by the interceptor event; anything else (offline)
+        // keeps the cached user so the dashboard can still try to load.
+        if (!localStorage.getItem(AUTH_TOKEN_KEY)) setUser(null);
       } finally {
         setIsLoading(false);
       }
     };
-
-    restoreSession();
+    restore();
   }, []);
 
-  /**
-   * LOGIN FUNCTION
-   * 
-   * Makes POST request to /api/auth/login with phone and PIN
-   * Saves token and user to localStorage
-   * Updates context state
-   */
-  const login = async (code: string, pin: string) => {
-    setIsLoading(true);
-    setError(null);
+  // React to auth events raised by the API client
+  useEffect(() => {
+    const onAuthEvent = (event: Event) => {
+      const detail = (event as CustomEvent<AuthEventDetail>).detail;
+      if (detail.type === 'expired') {
+        clearSession();
+        setUser(null);
+        setError('Your session has ended. Please sign in again.');
+        router.push('/login');
+      } else if (detail.type === 'pin-change-required') {
+        setUser((current) => (current ? { ...current, must_change_pin: true } : current));
+        router.push('/change-pin');
+      }
+    };
+    window.addEventListener(AUTH_EVENT, onAuthEvent);
+    return () => window.removeEventListener(AUTH_EVENT, onAuthEvent);
+  }, [router]);
 
+  const login = useCallback(async (code: string, pin: string) => {
+    setError(null);
     try {
-      const response = await apiClient.post<LoginResponse>(AUTH_ENDPOINTS.login, {
-        code,
+      const { data } = await apiClient.post<LoginResponse>(AUTH_ENDPOINTS.login, {
+        code: code.trim(),
         pin,
       } satisfies LoginRequest);
-
-      const { access_token, user: userData } = response.data;
-
-      // Save to localStorage
-      localStorage.setItem(AUTH_TOKEN_KEY, access_token);
-      localStorage.setItem(USER_KEY, JSON.stringify(userData));
-
-      // Update context state
-      setUser(userData);
+      saveSession(data.access_token, data.user);
+      setUser(data.user);
+      return data.user;
     } catch (err) {
-      const errorMessage = getErrorMessage(err);
-      setError(errorMessage);
-      throw new Error(errorMessage);
-    } finally {
-      setIsLoading(false);
+      const message = getErrorMessage(err);
+      setError(message);
+      throw new Error(message);
     }
-  };
+  }, []);
 
-  /**
-   * LOGOUT FUNCTION
-   * 
-   * Clears user and token from localStorage
-   * Updates context state
-   */
-  const logout = () => {
-    localStorage.removeItem(AUTH_TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+  const changePin = useCallback(async (currentPin: string, newPin: string) => {
+    try {
+      const { data } = await apiClient.post<LoginResponse>(AUTH_ENDPOINTS.changePin, {
+        current_pin: currentPin,
+        new_pin: newPin,
+      });
+      saveSession(data.access_token, data.user);
+      setUser(data.user);
+      return data.user;
+    } catch (err) {
+      throw new Error(getErrorMessage(err));
+    }
+  }, []);
+
+  const logout = useCallback(() => {
+    clearSession();
     setUser(null);
     setError(null);
-  };
+  }, []);
 
   const value: AuthContextType = {
     user,
     isLoading,
     isAuthenticated: !!user,
+    mustChangePin: !!user?.must_change_pin,
     login,
+    changePin,
     logout,
     error,
   };
@@ -123,14 +129,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-/**
- * HOOK: useAuth
- * 
- * Use this hook anywhere in your app to access auth context.
- * Example:
- * 
- *   const { user, isAuthenticated, login } = useAuth();
- */
 export function useAuth() {
   const context = useContext(AuthContext);
   if (context === undefined) {

@@ -30,8 +30,8 @@ export function LoginForm() {
 
     setIsLoading(true);
     try {
-      await login(code, pin);
-      router.push('/dashboard');
+      const user = await login(code, pin);
+      router.push(user.must_change_pin ? '/change-pin' : '/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed. Please try again.');
     } finally {
@@ -51,13 +51,15 @@ export function LoginForm() {
           id="code"
           type="text"
           value={code}
-          onChange={(event) => setCode(event.target.value)}
-          placeholder="e.g. F1 or F1_SC2_C3"
+          onChange={(event) => setCode(event.target.value.toUpperCase())}
+          placeholder="e.g. F7KQ4M"
+          autoCapitalize="characters"
+          autoComplete="username"
           required
           disabled={isLoading}
           className="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-transparent focus:ring-2 focus:ring-gold disabled:bg-gray-100"
         />
-        <p className="mt-1 text-xs text-gray-500">Enter your fellowship/senior-cell/cell code.</p>
+        <p className="mt-1 text-xs text-gray-500">The login code for your zone or fellowship.</p>
       </div>
 
       <div>
@@ -67,9 +69,11 @@ export function LoginForm() {
         <input
           id="pin"
           type="password"
+          inputMode="numeric"
+          autoComplete="current-password"
           value={pin}
           onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))}
-          placeholder="000000"
+          placeholder="••••••"
           required
           disabled={isLoading}
           maxLength={6}

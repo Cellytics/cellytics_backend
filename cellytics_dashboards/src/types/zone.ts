@@ -38,7 +38,8 @@ export interface FellowshipCard {
   submission_rate: number;
   total_attendance: number;
   souls_won: number;
-  pastor_name?: string;
+  pastor_name?: string | null;
+  login_code?: string | null;
   created_at?: string;
 }
 
@@ -73,13 +74,23 @@ export interface CreateFellowshipRequest {
   leader_phone?: string;
 }
 
+export interface IssuedLeader {
+  user_id: string;
+  name: string;
+  phone: string;
+  login_code?: string | null;
+  initial_pin: string;
+}
+
 export interface FellowshipResponse {
   id: string;
   name: string;
   location?: string | null;
   zone_id: string;
   created_at: string;
-  login_code?: string;
+  login_code?: string | null;
+  pastor_name?: string | null;
+  leader?: IssuedLeader | null;
 }
 
 export interface SeniorCellResponse {
@@ -88,7 +99,7 @@ export interface SeniorCellResponse {
   fellowship_id: string;
   leader_name?: string | null;
   created_at: string;
-  login_code?: string;
+  login_code?: string | null;
 }
 
 export interface CellResponse {
@@ -99,7 +110,8 @@ export interface CellResponse {
   default_meeting_day?: string;
   meeting_time?: string | null;
   created_at: string;
-  login_code?: string;
+  login_code?: string | null;
+  is_active?: boolean;
 }
 
 export interface ZoneReport {
@@ -111,6 +123,7 @@ export interface ZoneReport {
   fellowship_id?: string | null;
   fellowship_name?: string | null;
   status: string;
+  meeting_date?: string;
   submitted_at: string | null;
   week_start_date: string;
   total_attendance: number;
@@ -145,15 +158,31 @@ export interface ZoneUser {
   fellowship_id: string | null;
   senior_cell_id: string | null;
   cell_id: string | null;
+  login_code?: string | null;
   is_active: boolean;
+  must_change_pin?: boolean;
+  is_locked?: boolean;
+  last_login?: string | null;
   created_at: string;
+}
+
+export interface PinIssuedResponse {
+  user_id: string;
+  name: string;
+  login_code?: string | null;
+  initial_pin: string;
+  message: string;
 }
 
 export interface SeniorCellSummary {
   id: string;
   name: string;
   leader_name?: string | null;
+  login_code?: string | null;
   total_cells: number;
+  /** Cells with a report for the current week */
+  cells_reported_this_week: number;
+  /** All reports ever submitted by these cells */
   reports_submitted: number;
   total_attendance: number;
   total_first_timers: number;
@@ -162,6 +191,7 @@ export interface SeniorCellSummary {
   total_finances: number;
   submission_rate: number;
   cells: Array<CellResponse & {
+    reported_this_week: boolean;
     reports_submitted: number;
     total_attendance: number;
     total_first_timers: number;
@@ -172,7 +202,7 @@ export interface SeniorCellSummary {
 }
 
 export interface FellowshipSummary extends FellowshipCard {
-  pastor_name?: string;
+  pastor_name?: string | null;
   pastor_phone?: string;
   reports_submitted: number;
   total_finances: number;
