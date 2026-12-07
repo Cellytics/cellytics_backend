@@ -13,15 +13,19 @@ Options:
     --confirm   actually write to the database
 
 The CSV contains live credentials. It is written to outputs/ (git-ignored).
-Distribute each row privately to its owner, then delete the file.
+Each row has a ready-made message and a WhatsApp link that opens a private chat
+with that person, so one person can send everything quickly. Mark the "sent"
+column as you go, then delete the file.
 """
 
 import argparse
 import asyncio
 import csv
+import re
 import sys
 from datetime import datetime
 from pathlib import Path
+from urllib.parse import quote
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
@@ -32,6 +36,35 @@ from database import AsyncSessionLocal, close_db  # noqa: E402
 from models import Cell, Fellowship, SeniorCell, User, Zone  # noqa: E402
 
 OUTPUT_DIR = Path(__file__).resolve().parent.parent / "outputs"
+
+ROLE_LABEL = {
+    "zonal_pastor": "Zonal pastor",
+    "zonal_admin": "Zonal admin",
+    "fellowship_pastor": "Fellowship pastor",
+    "senior_cell_leader": "Senior cell leader",
+    "cell_leader": "Cell leader",
+}
+ROLE_ORDER = list(ROLE_LABEL)
+DEFAULT_COUNTRY_CODE = "237"
+
+MESSAGE = (
+    "Hello {name}, here are your Cellytics sign-in details.\n"
+    "Login code: {code}\n"
+    "One-time PIN: {pin}\n"
+    "Open the Cellytics app and sign in. You will then choose your own PIN. "
+    "Keep these details private."
+)
+
+
+def whatsapp_number(phone: str | None) -> str:
+    """Digits in international format for wa.me (local Cameroon numbers get 237)."""
+    digits = re.sub(r"\D", "", phone or "")
+    if digits.startswith("00"):
+        digits = digits[2:]
+    if len(digits) == 9:
+        digits = DEFAULT_COUNTRY_CODE + digits
+    return digits
+
 
 ROLE_UNIT = {
     "cell_leader": ("cell_id", Cell),
@@ -54,14 +87,25 @@ async def main(confirm: bool, include_all: bool) -> None:
             for unit in (await session.execute(select(model))).scalars():
                 units[unit.id] = unit
 
+        def fellowship_of(user: User, unit) -> str:
+            """Name of the fellowship a user serves in ("" for zone-level roles)."""
+            if isinstance(unit, Cell):
+                unit = units.get(unit.senior_cell_id)
+            if isinstance(unit, SeniorCell):
+                unit = units.get(unit.fellowship_id)
+            if isinstance(unit, Fellowship):
+                return unit.name
+            return ""
+
         rows = []
         for user in users:
             attr, _ = ROLE_UNIT.get(user.role, (None, None))
             unit = units.get(getattr(user, attr)) if attr else None
             rows.append({
+                "fellowship": fellowship_of(user, unit) or "(Zone)",
                 "name": user.name,
                 "phone": user.phone,
-                "role": user.role,
+                "role": ROLE_LABEL.get(user.role, user.role),
                 "unit": unit.name if unit else "",
                 "login_code": user.login_code or (unit.login_code if unit else "") or "",
                 "pin": "",
@@ -88,16 +132,29 @@ async def main(confirm: bool, include_all: bool) -> None:
             user.locked_until = None
             user.token_version = (user.token_version or 0) + 1
             row["pin"] = pin
+            message = MESSAGE.format(name=row["name"].split()[0] if row["name"] else "", code=row["login_code"], pin=pin)
+            number = whatsapp_number(row["phone"])
+            row["message"] = message
+            row["whatsapp_link"] = f"https://wa.me/{number}?text={quote(message)}" if number else ""
+            row["sent"] = ""
         await session.commit()
+
+    # Zone roles first, then each fellowship: pastor, senior cell leaders, cell leaders.
+    rank = {label: i for i, label in enumerate(ROLE_LABEL[r] for r in ROLE_ORDER)}
+    rows.sort(key=lambda r: (r["fellowship"] != "(Zone)", r["fellowship"], rank.get(r["role"], 99), r["unit"], r["name"]))
 
     OUTPUT_DIR.mkdir(exist_ok=True)
     path = OUTPUT_DIR / f"issued_pins_{datetime.now():%Y%m%d_%H%M%S}.csv"
-    with path.open("w", newline="", encoding="utf-8") as fh:
-        writer = csv.DictWriter(fh, fieldnames=["name", "phone", "role", "unit", "login_code", "pin"])
+    # utf-8-sig so Excel opens accents correctly; one row per person, ready to send.
+    with path.open("w", newline="", encoding="utf-8-sig") as fh:
+        writer = csv.DictWriter(fh, fieldnames=[
+            "fellowship", "name", "role", "unit", "phone", "login_code", "pin", "message", "whatsapp_link", "sent",
+        ])
         writer.writeheader()
         writer.writerows(rows)
     print(f"Issued {len(rows)} PIN(s). Credentials written to {path}")
-    print("Share each row privately with its owner, then delete the file.")
+    print("Open it in Excel or Google Sheets. For each row, open whatsapp_link (a private chat with the")
+    print("message ready), press Send, and mark the 'sent' column. Delete the file when everyone has it.")
 
 
 if __name__ == "__main__":
