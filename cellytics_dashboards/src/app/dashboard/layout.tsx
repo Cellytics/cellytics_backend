@@ -39,11 +39,22 @@ export default function DashboardLayout({
             <Sidebar.Item href={`/dashboard/fellowship/${user.fellowship_id}`} icon="FP">
               Fellowship
             </Sidebar.Item>
-            <Sidebar.Item href={`/dashboard/fellowship/${user.fellowship_id}/senior-cells`} icon="SC">
-              Senior Cells
-            </Sidebar.Item>
             <Sidebar.Item href={`/dashboard/fellowship/${user.fellowship_id}/cells`} icon="C">
               Cells
+            </Sidebar.Item>
+            <Sidebar.Item href="/dashboard/reports" icon="R">
+              Reports
+            </Sidebar.Item>
+          </>
+        )}
+
+        {user?.role === 'senior_cell_leader' && user.senior_cell_id && (
+          <>
+            <Sidebar.Item href={`/dashboard/senior-cell/${user.senior_cell_id}`} icon="SC">
+              My senior cell
+            </Sidebar.Item>
+            <Sidebar.Item href="/dashboard/reports" icon="R">
+              Reports
             </Sidebar.Item>
           </>
         )}
@@ -56,11 +67,8 @@ export default function DashboardLayout({
             <Sidebar.Item href="/dashboard/zone/fellowships" icon="F">
               Fellowships
             </Sidebar.Item>
-            <Sidebar.Item href="/dashboard/zone/reports" icon="R">
+            <Sidebar.Item href="/dashboard/reports" icon="R">
               Reports
-            </Sidebar.Item>
-            <Sidebar.Item href="/dashboard/zone/analytics" icon="A">
-              Analytics
             </Sidebar.Item>
             {canManageUsers && (
               <Sidebar.Item href="/dashboard/zone/users" icon="U">

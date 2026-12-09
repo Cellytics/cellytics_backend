@@ -12,5 +12,7 @@ bcrypt==4.0.1
 python-dotenv==1.0.0
 httpx==0.25.2
 apscheduler==3.10.4
+# Branded report PDFs
+reportlab==4.2.5
 # Optional: push notifications. Install and set FIREBASE_CREDENTIALS_JSON to enable.
 # firebase-admin==6.5.0

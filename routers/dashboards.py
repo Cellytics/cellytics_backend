@@ -1,5 +1,5 @@
 import logging
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 from uuid import UUID
@@ -7,6 +7,7 @@ from uuid import UUID
 from database import get_session
 from models import User, Zone, Fellowship, SeniorCell, Cell
 from services.dashboard_service import DashboardService
+from services.overview_service import fellowship_overview, senior_cell_overview, zone_overview
 from services.notification_service import notify_user
 from utils.security import (
     ensure_fellowship_access,
@@ -251,3 +252,40 @@ async def get_zone_dashboard(
     except Exception as e:
         raise HTTPException(status_code=500, detail="Failed to fetch dashboard")
  
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# OVERVIEW (web dashboards)
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@router.get("/dashboards/overview/{scope}/{scope_id}")
+async def get_overview(
+    scope: str,
+    scope_id: UUID,
+    period: str = Query("week", pattern="^(week|month|year)$"),
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Totals, weekly trend, this week's submissions and the review queue for a
+    zone, fellowship or senior cell, broken down one level down."""
+    if scope == "zone":
+        unit = await session.get(Zone, scope_id)
+        if not unit:
+            raise HTTPException(status_code=404, detail="Zone not found")
+        await ensure_zone_access(current_user, scope_id)
+        data = await zone_overview(session, scope_id, period)
+    elif scope == "fellowship":
+        unit = await session.get(Fellowship, scope_id)
+        if not unit:
+            raise HTTPException(status_code=404, detail="Fellowship not found")
+        await ensure_fellowship_access(session, current_user, scope_id)
+        data = await fellowship_overview(session, scope_id, period)
+    elif scope == "senior-cell":
+        unit = await session.get(SeniorCell, scope_id)
+        if not unit:
+            raise HTTPException(status_code=404, detail="Senior cell not found")
+        await ensure_senior_cell_access(session, current_user, scope_id)
+        data = await senior_cell_overview(session, scope_id, period)
+    else:
+        raise HTTPException(status_code=404, detail="Unknown dashboard")
+    return {"scope": scope, "id": str(scope_id), "name": unit.name, **data}

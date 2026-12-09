@@ -31,7 +31,7 @@ export function LoginForm() {
     setIsLoading(true);
     try {
       const user = await login(code, pin);
-      router.push(user.must_change_pin ? '/change-pin' : '/dashboard');
+      router.push(user.must_change_pin ? '/change-pin' : user.role === 'cell_leader' ? '/app' : '/dashboard');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed. Please try again.');
     } finally {

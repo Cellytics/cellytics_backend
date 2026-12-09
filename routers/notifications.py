@@ -127,6 +127,7 @@ async def get_notifications(
                 "id": str(n.id),
                 "message": n.message,
                 "type": n.type,
+                "data": n.data or {},
                 "is_read": n.is_read,
                 "created_at": n.created_at.isoformat() if n.created_at else None,
             }

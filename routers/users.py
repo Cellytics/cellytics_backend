@@ -2,10 +2,13 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
-from models import User
+from models import Cell, SeniorCell, User
+from routers.auth import build_user_response
+from schemas import ProfileUpdate, UserResponse
 from utils.security import get_current_user
 
 # Mounted under /api in main.py, so paths here start at /users.
@@ -57,3 +60,43 @@ async def update_my_settings(
 
     await session.commit()
     return {"status": "ok", **_settings_of(current_user)}
+
+
+@router.patch("/me", response_model=UserResponse)
+async def update_my_profile(
+    payload: ProfileUpdate,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Edit your own name, phone number, email and photo."""
+    changes = payload.model_dump(exclude_unset=True)
+
+    if "phone" in changes:
+        phone = changes["phone"]
+        if not phone:
+            raise HTTPException(status_code=422, detail="Phone number cannot be empty")
+        taken = await session.scalar(
+            select(User.id).where(User.phone == phone, User.id != current_user.id)
+        )
+        if taken:
+            raise HTTPException(status_code=409, detail="That phone number is used by another account")
+        current_user.phone = phone
+
+    if "name" in changes:
+        name = (changes["name"] or "").strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="Name cannot be empty")
+        current_user.name = name
+        # Units keep a copy of their leader's name for listings.
+        for model in (Cell, SeniorCell):
+            units = await session.execute(select(model).where(model.leader_id == current_user.id))
+            for unit in units.scalars():
+                unit.leader_name = name
+
+    if "email" in changes:
+        current_user.email = (changes["email"] or "").strip().lower() or None
+    if "photo_url" in changes:
+        current_user.photo_url = changes["photo_url"] or None
+
+    await session.commit()
+    return await build_user_response(session, current_user)
