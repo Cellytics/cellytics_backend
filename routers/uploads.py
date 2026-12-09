@@ -95,7 +95,9 @@ async def _store_in_appwrite(content: bytes, mime: str, ext: str) -> dict:
             response = await client.post(
                 f"{endpoint}/storage/buckets/{s.appwrite_bucket_id}/files",
                 headers={"X-Appwrite-Project": s.appwrite_project_id, "X-Appwrite-Key": s.appwrite_api_key},
-                data=[("fileId", file_id), ("permissions[]", 'read("any")')],
+                # A dict, so httpx sends multipart form fields. (A list is
+                # taken as raw content, which AsyncClient refuses to send.)
+                data={"fileId": file_id, "permissions[]": ['read("any")']},
                 files={"file": (f"{file_id}.{ext}", content, mime)},
             )
     except httpx.HTTPError:

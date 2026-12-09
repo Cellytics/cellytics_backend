@@ -90,6 +90,45 @@ async def test_photo_upload_without_external_storage(client, org):
         assert max(im.size) == 1600  # scaled down for storage
 
 
+async def test_photo_upload_to_appwrite(client, org, monkeypatch):
+    """Production stores photos in Appwrite: check the request it receives."""
+    import httpx
+
+    from config import get_settings
+    from routers import uploads
+
+    settings = get_settings().model_copy(update={
+        "appwrite_endpoint": "https://appwrite.test/v1", "appwrite_project_id": "proj",
+        "appwrite_api_key": "key", "appwrite_bucket_id": "bucket",
+    })
+    monkeypatch.setattr(uploads, "get_settings", lambda: settings)
+
+    seen = {}
+
+    def appwrite(request: httpx.Request) -> httpx.Response:
+        seen["url"] = str(request.url)
+        seen["project"] = request.headers["X-Appwrite-Project"]
+        seen["type"] = request.headers["content-type"]
+        seen["body"] = request.read()
+        return httpx.Response(201, json={"$id": "ok"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(uploads.httpx, "AsyncClient",
+                        lambda **kw: real_client(transport=httpx.MockTransport(appwrite), **kw))
+
+    r = await client.post("/api/uploads/report-photo", headers=await auth_headers(client, "CA1"),
+                          files={"file": ("meeting.jpg", jpeg((800, 600)), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    assert seen["url"] == "https://appwrite.test/v1/storage/buckets/bucket/files"
+    assert seen["project"] == "proj"
+    assert seen["type"].startswith("multipart/form-data")
+    body = seen["body"]
+    assert b'name="fileId"' in body
+    assert b'name="permissions[]"' in body and b'read("any")' in body
+    assert b'name="file"; filename=' in body
+    assert r.json()["url"].startswith("https://appwrite.test/v1/storage/buckets/bucket/files/")
+
+
 async def test_upload_rejects_non_images(client, org):
     r = await client.post("/api/uploads/photo", headers=await auth_headers(client, "CA1"),
                           files={"file": ("x.txt", b"not an image at all", "text/plain")})
