@@ -5,12 +5,12 @@ import { Button } from '@/components/Button';
 import CreateUnitModal, { type CreateUnitResult, type CreateUnitValues } from '@/components/CreateUnitModal';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
+import { Page } from '@/components/Page';
 import { SuccessAlert } from '@/components/SuccessAlert';
 import { useActiveZone } from '@/lib/useActiveZone';
 import { apiClient, getErrorMessage } from '@/lib/api';
 import { zoneService } from '@/lib/zoneService';
 import type { FellowshipSummary, ZoneExecutiveData } from '@/types/zone';
-
 import { formatMoney } from '@/utils/format';
 
 function FellowshipEditor({
@@ -28,15 +28,15 @@ function FellowshipEditor({
   const [location, setLocation] = useState(fellowship.location || '');
 
   return (
-    <div className="rounded-lg border border-gold bg-gold/10 p-4">
-      <h3 className="font-semibold text-navy">Edit Fellowship</h3>
+    <div>
+      <h3 className="font-medium text-navy">Edit fellowship</h3>
       <div className="mt-4 grid gap-4 md:grid-cols-2">
         <label className="text-sm text-slate-700">
           Fellowship name
           <input
             value={name}
             onChange={(event) => setName(event.target.value)}
-            className="mt-1 w-full"
+            className="mt-1 w-full px-3 py-2"
           />
         </label>
         <label className="text-sm text-slate-700">
@@ -44,13 +44,13 @@ function FellowshipEditor({
           <input
             value={location}
             onChange={(event) => setLocation(event.target.value)}
-            className="mt-1 w-full"
+            className="mt-1 w-full px-3 py-2"
           />
         </label>
       </div>
-      <div className="mt-4 flex gap-3">
+      <div className="mt-4 flex gap-2">
         <Button onClick={() => onSave(name, location || undefined)} loading={isSaving}>
-          Save Changes
+          Save
         </Button>
         <Button variant="secondary" onClick={onCancel} disabled={isSaving}>
           Cancel
@@ -62,43 +62,43 @@ function FellowshipEditor({
 
 function FellowshipDetails({ fellowship }: { fellowship: FellowshipSummary }) {
   return (
-    <div className="mt-5 rounded-lg border border-gray-200 bg-slate-50 p-5">
-      <div className="grid gap-4 md:grid-cols-5">
+    <div className="mt-5 border-t border-gray-100 pt-5">
+      <div className="grid grid-cols-2 gap-4 sm:grid-cols-5">
         <div>
-          <p className="text-xs text-slate-500">Senior Cells</p>
-          <p className="text-xl font-bold text-navy">{fellowship.senior_cells_count}</p>
+          <p className="text-xs text-slate-500">Senior cells</p>
+          <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.senior_cells_count}</p>
         </div>
         <div>
           <p className="text-xs text-slate-500">Cells</p>
-          <p className="text-xl font-bold text-navy">{fellowship.cells_count}</p>
+          <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.cells_count}</p>
         </div>
         <div>
           <p className="text-xs text-slate-500">Reports</p>
-          <p className="text-xl font-bold text-navy">{fellowship.reports_submitted}</p>
+          <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.reports_submitted}</p>
         </div>
         <div>
           <p className="text-xs text-slate-500">Attendance</p>
-          <p className="text-xl font-bold text-navy">{fellowship.total_attendance.toLocaleString()}</p>
+          <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.total_attendance.toLocaleString()}</p>
         </div>
         <div>
           <p className="text-xs text-slate-500">Finance</p>
-          <p className="text-xl font-bold text-navy">{formatMoney(fellowship.total_finances)}</p>
+          <p className="text-lg font-semibold tabular-nums text-navy">{formatMoney(fellowship.total_finances)}</p>
         </div>
       </div>
 
       <div className="mt-5 grid gap-4 lg:grid-cols-2">
         {fellowship.senior_cells.map((seniorCell) => (
-          <div key={seniorCell.id} className="rounded-md border border-gray-200 bg-white p-4">
-            <div className="flex items-start justify-between">
+          <div key={seniorCell.id} className="rounded-md border border-gray-200 p-4">
+            <div className="flex items-start justify-between gap-3">
               <div>
-                <h4 className="font-semibold text-navy">{seniorCell.name}</h4>
+                <h4 className="font-medium text-navy">{seniorCell.name}</h4>
                 <p className="text-xs text-slate-500">{seniorCell.leader_name || 'Leader not assigned'}</p>
               </div>
-              <span className="rounded-full bg-navy px-2 py-1 text-xs font-semibold text-white">
+              <span className="text-sm tabular-nums text-slate-600" title="Submission rate">
                 {seniorCell.submission_rate}%
               </span>
             </div>
-            <div className="mt-3 grid grid-cols-2 gap-2 text-sm text-slate-700">
+            <div className="mt-3 grid grid-cols-2 gap-1 text-sm text-slate-600">
               <p>Cells: {seniorCell.total_cells}</p>
               <p>Reports: {seniorCell.reports_submitted}</p>
               <p>Attendance: {seniorCell.total_attendance.toLocaleString()}</p>
@@ -226,34 +226,19 @@ export default function FellowshipsPage() {
     }
   };
 
-  if (isLoading) {
-    return (
-      <div className="flex h-screen items-center justify-center">
-        <LoadingSpinner />
-      </div>
-    );
-  }
-
   return (
-    <div className="h-screen overflow-y-auto bg-slate-50">
-      <div className="mx-auto max-w-7xl px-8 py-8">
+    <Page
+      eyebrow={data?.dashboard.zone_name}
+      title="Fellowships"
+      actions={<Button onClick={() => setShowCreate(true)}>New fellowship</Button>}
+    >
         {success && <SuccessAlert message={success} onClose={() => setSuccess(null)} />}
         {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
 
-        <div className="mb-8 flex flex-wrap items-center justify-between gap-4">
-          <div>
-            <p className="font-serif text-sm text-navy">{data?.dashboard.zone_name || 'Zone'} Administration</p>
-            <h1 className="mt-2 text-2xl font-semibold text-slate-900">Fellowship Management</h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Create, update, monitor, and inspect every fellowship under the zonal secretary scope.
-            </p>
-          </div>
-          <Button onClick={() => setShowCreate(true)}>Create Fellowship</Button>
-        </div>
-
-        <div className="space-y-5">
+        {isLoading ? <LoadingSpinner /> : (
+        <div className="space-y-4">
           {(data?.fellowships || []).map((fellowship) => (
-            <div key={fellowship.id} className="rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
+            <div key={fellowship.id} className="rounded-lg border border-gray-200 bg-white p-4 sm:p-5">
               {editingId === fellowship.id ? (
                 <FellowshipEditor
                   fellowship={fellowship}
@@ -264,20 +249,20 @@ export default function FellowshipsPage() {
               ) : (
                 <>
                   <div className="flex flex-wrap items-start justify-between gap-4">
-                    <div>
-                      <h2 className="text-xl font-semibold text-navy">{fellowship.name}</h2>
+                    <div className="min-w-0">
+                      <h2 className="text-lg font-medium text-navy">{fellowship.name}</h2>
                       <p className="text-sm text-slate-500">{fellowship.location || 'No location set'}</p>
                       {fellowship.login_code && (
                         <p className="mt-1 font-mono text-xs text-slate-600">Login code: {fellowship.login_code}</p>
                       )}
-                      <p className="mt-2 text-sm text-slate-700">
+                      <p className="mt-2 text-sm text-slate-600">
                         Pastor: {fellowship.pastor_name || 'Not assigned'}
                         {fellowship.pastor_phone ? ` (${fellowship.pastor_phone})` : ''}
                       </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
                       <Button variant="secondary" onClick={() => setExpandedId(expandedId === fellowship.id ? null : fellowship.id)}>
-                        {expandedId === fellowship.id ? 'Hide Details' : 'View Details'}
+                        {expandedId === fellowship.id ? 'Hide details' : 'Details'}
                       </Button>
                       <Button variant="secondary" onClick={() => setEditingId(fellowship.id)}>
                         Edit
@@ -292,35 +277,35 @@ export default function FellowshipsPage() {
                         );
                         regenerateFellowship(fellowship.id, cascade);
                       }}>
-                        New Code
+                        New code
                       </Button>
                     </div>
                   </div>
 
-                  <div className="mt-5 grid gap-4 md:grid-cols-6">
+                  <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
                     <div className="rounded-md bg-slate-50 p-3">
-                      <p className="text-xs text-slate-500">Senior Cells</p>
-                      <p className="text-lg font-bold text-navy">{fellowship.senior_cells_count}</p>
+                      <p className="text-xs text-slate-500">Senior cells</p>
+                      <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.senior_cells_count}</p>
                     </div>
                     <div className="rounded-md bg-slate-50 p-3">
                       <p className="text-xs text-slate-500">Cells</p>
-                      <p className="text-lg font-bold text-navy">{fellowship.cells_count}</p>
+                      <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.cells_count}</p>
                     </div>
                     <div className="rounded-md bg-slate-50 p-3">
                       <p className="text-xs text-slate-500">Reports</p>
-                      <p className="text-lg font-bold text-navy">{fellowship.reports_submitted}</p>
+                      <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.reports_submitted}</p>
                     </div>
                     <div className="rounded-md bg-slate-50 p-3">
                       <p className="text-xs text-slate-500">Submission</p>
-                      <p className="text-lg font-bold text-navy">{fellowship.submission_rate}%</p>
+                      <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.submission_rate}%</p>
                     </div>
                     <div className="rounded-md bg-slate-50 p-3">
                       <p className="text-xs text-slate-500">Souls</p>
-                      <p className="text-lg font-bold text-navy">{fellowship.souls_won}</p>
+                      <p className="text-lg font-semibold tabular-nums text-navy">{fellowship.souls_won}</p>
                     </div>
                     <div className="rounded-md bg-slate-50 p-3">
                       <p className="text-xs text-slate-500">Finance</p>
-                      <p className="text-lg font-bold text-navy">{formatMoney(fellowship.total_finances)}</p>
+                      <p className="text-lg font-semibold tabular-nums text-navy">{formatMoney(fellowship.total_finances)}</p>
                     </div>
                   </div>
 
@@ -330,14 +315,13 @@ export default function FellowshipsPage() {
             </div>
           ))}
         </div>
+        )}
 
-        {(data?.fellowships || []).length === 0 && (
-          <div className="rounded-lg border border-gray-200 bg-white p-12 text-center">
-            <p className="text-slate-600">No fellowships found for this zone.</p>
-            <Button className="mt-4" onClick={() => setShowCreate(true)}>Create Fellowship</Button>
+        {!isLoading && (data?.fellowships || []).length === 0 && (
+          <div className="rounded-lg border border-gray-200 bg-white p-10 text-center">
+            <p className="text-slate-600">No fellowships in this zone yet.</p>
           </div>
         )}
-      </div>
 
       <CreateUnitModal
         kind="fellowship"
@@ -345,6 +329,6 @@ export default function FellowshipsPage() {
         onClose={() => setShowCreate(false)}
         onSubmit={createFellowship}
       />
-    </div>
+    </Page>
   );
 }

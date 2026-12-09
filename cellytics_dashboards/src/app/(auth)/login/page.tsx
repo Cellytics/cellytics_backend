@@ -1,14 +1,3 @@
-/**
- * LOGIN PAGE
- * 
- * The login page.
- * Uses LoginForm component for the actual form.
- * 
- * Routes:
- *   GET /login
- *   POST /login (handled in AuthContext)
- */
-
 'use client';
 
 import { useAuth } from '@/context/AuthContext';
@@ -30,10 +19,10 @@ export default function LoginPage() {
 
   return (
     <div className="w-full max-w-sm">
-      <div className="mb-8">
-        <h2 className="text-3xl font-bold text-navy mb-2">Sign In</h2>
-        <p className="text-gray-600">
-          Access your Cellytics dashboard with your credentials.
+      <div className="mb-6">
+        <h1 className="font-serif text-3xl text-navy">Sign in</h1>
+        <p className="mt-2 text-sm text-slate-600">
+          For pastors, senior cell leaders and administrators.
         </p>
       </div>
 
@@ -41,7 +30,7 @@ export default function LoginPage() {
         <p className="mb-4 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">{error}</p>
       )}
       <LoginForm />
-      <p className="mt-6 text-center text-sm text-gray-600">
+      <p className="mt-6 text-center text-sm text-slate-600">
         Cell leader?{' '}
         <Link href="/app/login" className="font-medium text-navy underline-offset-2 hover:underline">
           Use the leader app

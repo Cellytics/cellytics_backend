@@ -1,13 +1,6 @@
-/**
- * DASHBOARD INDEX — sends each role to its dashboard.
- *
- *   zonal_admin / zonal_pastor / system_admin -> /dashboard/zone
- *   fellowship_pastor                         -> /dashboard/fellowship/{id}
- *   senior_cell_leader                        -> /dashboard/senior-cell/{id}
- *   cell_leader                               -> /app (the light web app)
- */
-
 'use client';
+
+// Sends each role to its own starting page.
 
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
@@ -22,6 +15,7 @@ export default function DashboardPage() {
 
   const target = (() => {
     if (!user) return null;
+    if (user.role === 'system_admin') return '/dashboard/admin';
     if ((ZONE_ROLES as readonly string[]).includes(user.role)) return '/dashboard/zone';
     if (user.role === 'fellowship_pastor' && user.fellowship_id) {
       return `/dashboard/fellowship/${user.fellowship_id}`;
@@ -40,8 +34,8 @@ export default function DashboardPage() {
   if (isLoading || target) return <LoadingSpinner />;
 
   return (
-    <div className="flex h-screen items-center justify-center p-6">
-      <div className="max-w-md rounded-lg border border-gray-200 bg-white p-8 text-center shadow-sm">
+    <div className="flex min-h-[70vh] items-center justify-center p-6">
+      <div className="max-w-md rounded-lg border border-gray-200 bg-white p-8 text-center">
         <h1 className="text-xl font-semibold text-navy">Nothing to show yet</h1>
         <p className="mt-3 text-slate-600">
           Your account is not linked to a cell, fellowship or zone yet. Ask your administrator to link it.

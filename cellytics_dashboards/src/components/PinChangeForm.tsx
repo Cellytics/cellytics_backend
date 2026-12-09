@@ -8,7 +8,7 @@ import { isWeakPin } from '@/utils/pin';
 
 const inputClass = {
   dashboard:
-    'w-full rounded-lg border border-gray-300 px-4 py-2 tracking-[0.4em] outline-none focus:border-transparent focus:ring-2 focus:ring-gold disabled:bg-gray-100',
+    'w-full px-3 py-2 tracking-[0.4em] disabled:bg-gray-100',
   leader:
     'w-full rounded-xl border border-gray-300 bg-white px-4 py-3.5 text-lg tracking-[0.5em] outline-none focus:border-navy focus:ring-2 focus:ring-gold/60 disabled:bg-gray-100',
 };

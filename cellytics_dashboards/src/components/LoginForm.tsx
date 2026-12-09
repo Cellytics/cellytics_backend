@@ -48,8 +48,8 @@ export function LoginForm() {
       {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
 
       <div>
-        <label htmlFor="code" className="mb-1 block text-sm font-medium text-gray-700">
-          Login Code
+        <label htmlFor="code" className="mb-1 block text-sm font-medium text-slate-700">
+          Login code
         </label>
         <input
           id="code"
@@ -61,13 +61,13 @@ export function LoginForm() {
           autoComplete="username"
           required
           disabled={isLoading}
-          className="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-transparent focus:ring-2 focus:ring-gold disabled:bg-gray-100"
+          className="w-full px-3 py-2 disabled:bg-gray-100"
         />
-        <p className="mt-1 text-xs text-gray-500">The login code for your zone or fellowship.</p>
+        <p className="mt-1 text-xs text-slate-500">The code your administrator gave you.</p>
       </div>
 
       <div>
-        <label htmlFor="pin" className="mb-1 block text-sm font-medium text-gray-700">
+        <label htmlFor="pin" className="mb-1 block text-sm font-medium text-slate-700">
           PIN
         </label>
         <input
@@ -81,17 +81,17 @@ export function LoginForm() {
           required
           disabled={isLoading}
           maxLength={6}
-          className="w-full rounded-lg border border-gray-300 px-4 py-2 outline-none focus:border-transparent focus:ring-2 focus:ring-gold disabled:bg-gray-100"
+          className="w-full px-3 py-2 disabled:bg-gray-100"
         />
-        <p className="mt-1 text-xs text-gray-500">Your 6-digit PIN.</p>
+        <p className="mt-1 text-xs text-slate-500">Your 6-digit PIN.</p>
       </div>
 
       <Button type="submit" fullWidth loading={isLoading} disabled={isLoading}>
-        Sign In
+        Sign in
       </Button>
 
-      <p className="text-center text-sm text-gray-600">
-        Contact your administrator if you don&apos;t have login credentials.
+      <p className="text-center text-sm text-slate-600">
+        No code yet? Ask your administrator.
       </p>
     </form>
   );

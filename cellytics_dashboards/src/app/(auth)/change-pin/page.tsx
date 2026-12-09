@@ -18,11 +18,11 @@ export default function ChangePinPage() {
 
   return (
     <div className="w-full max-w-sm">
-      <div className="mb-8">
-        <h2 className="mb-2 text-3xl font-bold text-navy">
+      <div className="mb-6">
+        <h1 className="font-serif text-3xl text-navy">
           {mustChangePin ? 'Choose your PIN' : 'Change PIN'}
-        </h2>
-        <p className="text-gray-600">
+        </h1>
+        <p className="mt-2 text-sm text-slate-600">
           {mustChangePin
             ? `Welcome${user ? `, ${user.name}` : ''}. You signed in with a one-time PIN. Choose a personal 6-digit PIN to continue.`
             : 'Enter your current PIN and choose a new one.'}

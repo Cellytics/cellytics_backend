@@ -1,6 +1,4 @@
 /**
- * AUTH CONTEXT
- *
  * Global auth state: the signed-in user, login/logout, and PIN change.
  *
  * - On load, a saved session is re-validated against GET /api/auth/me so a
