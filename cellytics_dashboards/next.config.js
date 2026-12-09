@@ -8,12 +8,22 @@ const securityHeaders = [
   { key: 'Permissions-Policy', value: 'camera=(self), microphone=(), geolocation=()' },
 ];
 
+// Where /api/* is forwarded. Read at build time.
+const backendUrl = (
+  process.env.API_BACKEND_URL ||
+  process.env.NEXT_PUBLIC_API_URL ||
+  'https://cellytics-yvet.onrender.com'
+).replace(/\/+$/, '');
+
 const nextConfig = {
   reactStrictMode: true,
   swcMinify: true,
   poweredByHeader: false,
   async headers() {
     return [{ source: '/:path*', headers: securityHeaders }];
+  },
+  async rewrites() {
+    return [{ source: '/api/:path*', destination: `${backendUrl}/api/:path*` }];
   },
 };
 

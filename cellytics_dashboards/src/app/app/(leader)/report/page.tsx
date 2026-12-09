@@ -6,7 +6,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { useSync } from '@/components/leader/AppShell';
 import { CameraIcon, ImageIcon, PlusIcon } from '@/components/leader/icons';
-import { apiClient, getErrorMessage } from '@/lib/api';
+import { apiClient, getErrorMessage, mediaUrl } from '@/lib/api';
 import { defaultMeetingDate, isoDay, MEETING_TYPES, meetingWeekLabel, type CellDashboard } from '@/lib/leader';
 import { addToOutbox, newClientId, readOutbox, type OutboxPhoto } from '@/lib/outbox';
 import { photoDateProblem, preparePhoto, type PhotoSource } from '@/lib/photos';
@@ -534,7 +534,7 @@ function ReportForm() {
               {photos.map((p, i) => (
                 <figure key={p.url || i} className="relative">
                   {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={p.dataUrl || p.url} alt={`Meeting photo ${i + 1}`} className="aspect-[4/3] w-full rounded-xl object-cover" />
+                  <img src={p.dataUrl || mediaUrl(p.url)} alt={`Meeting photo ${i + 1}`} className="aspect-[4/3] w-full rounded-xl object-cover" />
                   <button
                     type="button"
                     onClick={() => setPhotos(photos.filter((_, j) => j !== i))}

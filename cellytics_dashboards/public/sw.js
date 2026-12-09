@@ -7,8 +7,8 @@
  * - API calls are never cached here; the app keeps its own copies.
  */
 
-const VERSION = 'cellytics-v1';
-const SHELL = ['/app', '/app/report', '/app/history', '/app/members', '/app/profile', '/app/alerts', '/login'];
+const VERSION = 'cellytics-v2';
+const SHELL = ['/app', '/app/report', '/app/history', '/app/members', '/app/profile', '/app/alerts', '/app/login', '/app/pin'];
 
 self.addEventListener('install', (event) => {
   event.waitUntil(

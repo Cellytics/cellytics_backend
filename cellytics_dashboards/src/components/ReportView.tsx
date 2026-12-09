@@ -10,7 +10,7 @@ import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { SuccessAlert } from '@/components/SuccessAlert';
 import { useAuth } from '@/context/AuthContext';
-import { apiClient, downloadFile, getErrorMessage } from '@/lib/api';
+import { apiClient, downloadFile, getErrorMessage, mediaUrl } from '@/lib/api';
 import { formatDate, formatMoney, formatNumber } from '@/utils/format';
 import type { ReportDetail, ReviewStatus } from '@/types/report';
 
@@ -235,10 +235,10 @@ export function ReportView({ reportId }: { reportId: string }) {
               <div className="grid gap-4 sm:grid-cols-2">
                 {report.photos.map((photo) => (
                   <figure key={photo.url}>
-                    <a href={photo.url} target="_blank" rel="noreferrer">
+                    <a href={mediaUrl(photo.url)} target="_blank" rel="noreferrer">
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
-                        src={photo.url}
+                        src={mediaUrl(photo.url)}
                         alt={`Meeting photo, ${report.cell_name}`}
                         className="aspect-[4/3] w-full rounded-md border border-gray-200 object-cover"
                         loading="lazy"

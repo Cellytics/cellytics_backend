@@ -4,7 +4,7 @@
  * One axios instance for every backend call. It:
  *  - attaches the JWT from localStorage,
  *  - signs the user out when the token is rejected (401),
- *  - sends users who still have an admin-issued PIN to /change-pin (403 PIN_CHANGE_REQUIRED),
+ *  - sends users who still have an admin-issued PIN to the PIN screen (403 PIN_CHANGE_REQUIRED),
  *  - turns FastAPI error payloads into readable messages.
  *
  * Never call `fetch` directly for backend requests; use `apiClient`.
@@ -125,4 +125,20 @@ export const downloadFile = async (
   link.click();
   link.remove();
   window.URL.revokeObjectURL(href);
+};
+
+/**
+ * Photos the backend stores itself come back as absolute links to the
+ * backend host. Load them through this site's /api proxy instead, for the
+ * same reason the API calls go through it. Other links are left alone.
+ */
+export const mediaUrl = (url: string | null | undefined): string | undefined => {
+  if (!url) return undefined;
+  if (url.startsWith('data:') || url.startsWith('blob:') || url.startsWith('/')) return url;
+  try {
+    const parsed = new URL(url);
+    return parsed.pathname.startsWith('/api/') ? parsed.pathname + parsed.search : url;
+  } catch {
+    return url;
+  }
 };

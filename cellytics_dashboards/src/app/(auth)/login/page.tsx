@@ -14,18 +14,19 @@
 import { useAuth } from '@/context/AuthContext';
 import { useRouter } from 'next/navigation';
 import { useEffect } from 'react';
+import Link from 'next/link';
 import { LoginForm } from '@/components/LoginForm';
 
 export default function LoginPage() {
-  const { isAuthenticated, isLoading, mustChangePin, error } = useAuth();
+  const { user, isAuthenticated, isLoading, mustChangePin, error } = useAuth();
   const router = useRouter();
 
-  // If already logged in, continue to the dashboard (or the PIN change step)
+  // If already signed in, continue: cell leaders to their app, others to the dashboard
   useEffect(() => {
-    if (!isLoading && isAuthenticated) {
-      router.replace(mustChangePin ? '/change-pin' : '/dashboard');
-    }
-  }, [isAuthenticated, isLoading, mustChangePin, router]);
+    if (isLoading || !isAuthenticated) return;
+    if (user?.role === 'cell_leader') router.replace(mustChangePin ? '/app/pin' : '/app');
+    else router.replace(mustChangePin ? '/change-pin' : '/dashboard');
+  }, [user, isAuthenticated, isLoading, mustChangePin, router]);
 
   return (
     <div className="w-full max-w-sm">
@@ -40,6 +41,12 @@ export default function LoginPage() {
         <p className="mb-4 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">{error}</p>
       )}
       <LoginForm />
+      <p className="mt-6 text-center text-sm text-gray-600">
+        Cell leader?{' '}
+        <Link href="/app/login" className="font-medium text-navy underline-offset-2 hover:underline">
+          Use the leader app
+        </Link>
+      </p>
     </div>
   );
 }

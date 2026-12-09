@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation';
 import { useAuth } from '@/context/AuthContext';
 import { CameraIcon } from '@/components/leader/icons';
 import { ScreenHeader } from '@/components/leader/ScreenHeader';
-import { apiClient, getErrorMessage } from '@/lib/api';
+import { apiClient, getErrorMessage, mediaUrl } from '@/lib/api';
 import { shrink } from '@/lib/photos';
 import { DEFAULT_CURRENCY } from '@/utils/format';
 import type { User } from '@/types/auth';
@@ -96,7 +96,7 @@ export default function ProfilePage() {
           >
             {user.photo_url ? (
               // eslint-disable-next-line @next/next/no-img-element
-              <img src={user.photo_url} alt="" className="h-full w-full object-cover" />
+              <img src={mediaUrl(user.photo_url)} alt="" className="h-full w-full object-cover" />
             ) : (
               <span className="font-serif">{initials}</span>
             )}
@@ -159,7 +159,7 @@ export default function ProfilePage() {
         </section>
 
         <section className="divide-y divide-gray-100 rounded-2xl bg-white">
-          <Link href="/change-pin" className="block px-4 py-3.5 text-sm font-medium text-navy">
+          <Link href="/app/pin" className="block px-4 py-3.5 text-sm font-medium text-navy">
             Change PIN
           </Link>
           <Link href="/app/alerts" className="block px-4 py-3.5 text-sm font-medium text-navy">
@@ -168,7 +168,7 @@ export default function ProfilePage() {
           <button
             onClick={() => {
               logout();
-              router.replace('/login');
+              router.replace('/app/login');
             }}
             className="block w-full px-4 py-3.5 text-left text-sm font-medium text-red-700"
           >
