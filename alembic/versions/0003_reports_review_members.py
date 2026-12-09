@@ -27,7 +27,7 @@ JSONB = postgresql.JSONB
 TS = sa.DateTime(timezone=True)
 
 OLD_TYPES = ("'submission_reminder','overdue_alert','manual_nudge','meeting_reminder','late_alert'")
-NEW_TYPES = OLD_TYPES[:-1] + ",'report_review','report_approved'"
+NEW_TYPES = OLD_TYPES + ",'report_review','report_approved'"
 
 
 def upgrade() -> None:
