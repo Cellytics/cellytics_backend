@@ -1,6 +1,4 @@
 /**
- * API CLIENT
- *
  * One axios instance for every backend call. It:
  *  - attaches the JWT from localStorage,
  *  - signs the user out when the token is rejected (401),

@@ -23,6 +23,7 @@ from schemas import (
     UserCreate, UserCreateResponse, UserUpdate,
     ZoneCreate, ZoneResponse, ZoneUpdate,
 )
+from services.system_service import build_system_overview
 from utils.helpers import is_locked
 from utils.security import (
     ensure_cell_access,
@@ -1087,6 +1088,33 @@ async def delete_user(
     await _unlink_as_unit_leader(session, user)
     await session.commit()
     return {"message": "User deactivated"}
+
+
+@router.post("/admin/users/{user_id}/unlock")
+async def unlock_user(
+    user_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Clear a lock from too many wrong PINs. The user keeps their PIN."""
+    user = await _get_or_404(session, User, user_id, "User")
+    _ensure_can_manage_user(current_user, user)
+    user.failed_login_attempts = 0
+    user.locked_until = None
+    await session.commit()
+    logger.info("Account unlocked: user_id=%s by=%s", user.id, current_user.id)
+    return {"message": "Account unlocked"}
+
+
+@router.get("/admin/system")
+async def system_overview(
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Health, adoption, this week's reporting and what needs attention,
+    across every zone. Super admin only."""
+    require_system_admin(current_user)
+    return await build_system_overview(session)
 
 
 @router.post("/admin/users/{user_id}/reset-pin", response_model=PinIssuedResponse)

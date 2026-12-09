@@ -2,99 +2,149 @@
 
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useAuth } from '@/context/AuthContext';
 import { useActiveZone } from '@/lib/useActiveZone';
 
-interface SidebarProps {
-  children: ReactNode;
-}
+export const ROLE_LABEL: Record<string, string> = {
+  system_admin: 'System administrator',
+  zonal_admin: 'Zonal administrator',
+  zonal_pastor: 'Zonal pastor',
+  fellowship_pastor: 'Fellowship pastor',
+  senior_cell_leader: 'Senior cell leader',
+  cell_leader: 'Cell leader',
+};
 
-interface SidebarItemProps {
-  href: string;
-  children: ReactNode;
-  icon?: ReactNode;
-}
+/** 20px stroke icons, drawn on a 24px grid. */
+const ICONS = {
+  system: 'M4 13h4l2-6 4 12 2-6h4',
+  overview: 'M4 5h7v7H4zM13 5h7v4h-7zM13 11h7v8h-7zM4 14h7v5H4z',
+  fellowships: 'M12 4l8 4-8 4-8-4 8-4zM4 12l8 4 8-4M4 16l8 4 8-4',
+  cells: 'M5 5h5v5H5zM14 5h5v5h-5zM5 14h5v5H5zM14 14h5v5h-5z',
+  reports: 'M7 3h7l4 4v14H7zM14 3v4h4M10 12h5M10 16h5',
+  users: 'M9 11a3.5 3.5 0 100-7 3.5 3.5 0 000 7zM3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 4.5a3.5 3.5 0 010 6.5M18 14.8c1.8.7 3 2.4 3 5.2',
+  seniorCell: 'M4 20V9l8-5 8 5v11M9 20v-6h6v6',
+} as const;
 
-function SidebarRoot({ children }: SidebarProps) {
-  const { user, logout } = useAuth();
-  const { zones, zoneId, canSwitch, setZoneId } = useActiveZone();
-  const router = useRouter();
+export type IconName = keyof typeof ICONS;
 
-  const handleLogout = () => {
-    logout();
-    router.push('/login');
-  };
-
+function Icon({ name }: { name: IconName }) {
   return (
-    <aside className="flex h-screen w-64 flex-col bg-navy text-white shadow-xl">
-      <div className="border-b border-white/10 px-5 py-5">
-        <h1 className="font-serif text-xl font-bold text-white">Cellytics Portal</h1>
-        <p className="mt-1 text-xs uppercase tracking-[0.2em] text-gold">Cellytics</p>
-      </div>
-
-      {user && (
-        <div className="mx-4 mt-4 rounded-lg bg-white/10 p-4">
-          <div className="mb-3 flex h-10 w-10 items-center justify-center rounded-md bg-gold font-bold text-navy">
-            {user.name.charAt(0).toUpperCase()}
-          </div>
-          <p className="text-sm font-semibold">{user.name}</p>
-          {/* <p className="text-xs text-slate-300">{user.phone}</p> */}
-          <p className="mt-2 text-xs font-semibold uppercase tracking-wide text-gold">
-            {user.role.split('_').join(' ')}
-          </p>
-          {canSwitch && zones.length > 0 && (
-            <label className="mt-3 block text-xs text-slate-300">
-              Viewing zone
-              <select
-                value={zoneId ?? ''}
-                onChange={(e) => setZoneId(e.target.value)}
-                className="mt-1 w-full rounded border-0 bg-white/90 px-2 py-1 text-sm text-navy"
-              >
-                {zones.map((z) => (
-                  <option key={z.id} value={z.id}>{z.name}</option>
-                ))}
-              </select>
-            </label>
-          )}
-        </div>
-      )}
-
-      <nav className="mt-4 flex-1 space-y-1 px-2">{children}</nav>
-
-      <div className="space-y-3 border-t border-white/10 px-4 py-5">
-        <Link href="/change-pin" className="block text-sm text-slate-200 hover:text-white">
-          Change PIN
-        </Link>
-        <button onClick={handleLogout} className="block text-sm font-semibold text-red-300 hover:text-red-200">
-          Sign Out
-        </button>
-      </div>
-    </aside>
+    <svg viewBox="0 0 24 24" className="h-5 w-5 shrink-0" fill="none" stroke="currentColor" strokeWidth="1.6"
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={ICONS[name]} />
+    </svg>
   );
 }
 
-function SidebarItem({ href, children, icon }: SidebarItemProps) {
-  const pathname = usePathname();
-  // Section roots (zone overview, fellowship overview) only highlight on an exact match
-  const exact = href === '/dashboard/zone' || /^\/dashboard\/fellowship\/[^/]+$/.test(href);
-  const isActive = exact ? pathname === href : pathname === href || pathname.startsWith(`${href}/`);
+export interface NavItem {
+  href: string;
+  label: string;
+  icon: IconName;
+  /** Highlight only on an exact path match (section roots). */
+  exact?: boolean;
+}
 
+function NavLink({ item, onNavigate }: { item: NavItem; onNavigate: () => void }) {
+  const pathname = usePathname() ?? '';
+  const active = item.exact ? pathname === item.href : pathname === item.href || pathname.startsWith(`${item.href}/`);
   return (
     <Link
-      href={href}
-      className={`flex items-center gap-3 rounded-md px-4 py-3 text-sm font-semibold transition-colors ${
-        isActive
-          ? 'bg-white/15 text-gold border-l-4 border-gold'
-          : 'text-slate-200 hover:bg-white/10 hover:text-white border-l-4 border-transparent'
+      href={item.href}
+      onClick={onNavigate}
+      aria-current={active ? 'page' : undefined}
+      className={`flex items-center gap-3 rounded-md px-3 py-2 text-sm ${
+        active ? 'bg-white/10 font-medium text-white' : 'text-slate-300 hover:bg-white/5 hover:text-white'
       }`}
     >
-      {icon && <span className="w-6 text-center text-xs font-bold">{icon}</span>}
-      <span>{children}</span>
+      <span className={active ? 'text-gold' : ''}><Icon name={item.icon} /></span>
+      {item.label}
     </Link>
   );
 }
 
-export const Sidebar = Object.assign(SidebarRoot, {
-  Item: SidebarItem,
-});
+function Brand() {
+  return <span className="font-serif text-lg tracking-wide text-white">Cellytics</span>;
+}
+
+/** App shell: fixed sidebar from `lg` up, top bar with a slide-in menu below it. */
+export function Shell({ nav, children }: { nav: NavItem[]; children: ReactNode }) {
+  const { user, logout } = useAuth();
+  const { zones, zoneId, canSwitch, setZoneId } = useActiveZone();
+  const router = useRouter();
+  const pathname = usePathname();
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => setOpen(false), [pathname]);
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && setOpen(false);
+    document.addEventListener('keydown', onKey);
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.removeEventListener('keydown', onKey);
+      document.body.style.overflow = '';
+    };
+  }, [open]);
+
+  const signOut = () => {
+    logout();
+    router.push('/login');
+  };
+
+  const panel = (
+    <div className="flex h-full flex-col">
+      <div className="flex h-14 items-center px-5"><Brand /></div>
+
+      <nav className="flex-1 space-y-0.5 overflow-y-auto px-3 py-3" aria-label="Main">
+        {nav.map((item) => <NavLink key={item.href} item={item} onNavigate={() => setOpen(false)} />)}
+      </nav>
+
+      {canSwitch && zones.length > 1 && (
+        <label className="mx-5 mb-4 block text-xs text-slate-400">
+          Zone
+          <select value={zoneId ?? ''} onChange={(e) => setZoneId(e.target.value)}
+            className="mt-1 w-full rounded-md border-0 bg-white/10 px-2 py-1.5 text-sm text-white">
+            {zones.map((z) => <option key={z.id} value={z.id} className="text-navy">{z.name}</option>)}
+          </select>
+        </label>
+      )}
+
+      {user && (
+        <div className="border-t border-white/10 px-5 py-4">
+          <p className="truncate text-sm font-medium text-white">{user.name}</p>
+          <p className="text-xs text-slate-400">{ROLE_LABEL[user.role] ?? user.role}</p>
+          <div className="mt-3 flex gap-4 text-sm">
+            <Link href="/change-pin" className="text-slate-300 hover:text-white">Change PIN</Link>
+            <button onClick={signOut} className="text-slate-300 hover:text-white">Sign out</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 lg:pl-60">
+      <aside className="fixed inset-y-0 left-0 hidden w-60 bg-navy lg:block">{panel}</aside>
+
+      <header className="sticky top-0 z-30 flex h-14 items-center gap-3 bg-navy px-4 lg:hidden">
+        <button onClick={() => setOpen(true)} aria-label="Open menu" aria-expanded={open}
+          className="-ml-2 rounded-md p-2 text-white hover:bg-white/10">
+          <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden>
+            <path d="M4 7h16M4 12h16M4 17h16" />
+          </svg>
+        </button>
+        <Brand />
+      </header>
+
+      {open && (
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Menu">
+          <div className="absolute inset-0 bg-black/40" onClick={() => setOpen(false)} />
+          <aside className="absolute inset-y-0 left-0 w-72 max-w-[85%] bg-navy shadow-xl">{panel}</aside>
+        </div>
+      )}
+
+      <main>{children}</main>
+    </div>
+  );
+}

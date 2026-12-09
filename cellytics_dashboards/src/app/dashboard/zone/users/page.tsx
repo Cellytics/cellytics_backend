@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Header } from '@/components/Header';
+import { Page } from '@/components/Page';
+import { ROLE_LABEL } from '@/components/Sidebar';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { SuccessAlert } from '@/components/SuccessAlert';
@@ -11,15 +12,6 @@ import { useActiveZone } from '@/lib/useActiveZone';
 import { apiClient, getErrorMessage } from '@/lib/api';
 import type { CellResponse, FellowshipResponse, PinIssuedResponse, SeniorCellResponse, ZoneUser } from '@/types/zone';
 
-const ROLE_LABEL: Record<string, string> = {
-  system_admin: 'System admin',
-  zonal_admin: 'Zonal admin',
-  zonal_pastor: 'Zonal pastor',
-  fellowship_pastor: 'Fellowship pastor',
-  senior_cell_leader: 'Senior cell leader',
-  cell_leader: 'Cell leader',
-};
-
 type Unit = { id: string; name: string };
 
 interface Structure {
@@ -28,7 +20,7 @@ interface Structure {
   cells: CellResponse[];
 }
 
-const inputClass = 'w-full rounded border border-gray-300 px-3 py-2 text-sm outline-none focus:ring-2 focus:ring-gold';
+const inputClass = 'w-full px-3 py-2';
 
 function AddUserForm({ zoneId, structure, onCreated, onCancel }: {
   zoneId: string;
@@ -72,8 +64,8 @@ function AddUserForm({ zoneId, structure, onCreated, onCancel }: {
   };
 
   return (
-    <form onSubmit={submit} className="mb-6 space-y-3 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
-      <h2 className="font-semibold text-navy">Add user</h2>
+    <form onSubmit={submit} className="mb-6 space-y-3 rounded-lg border border-gray-200 bg-white p-4 sm:p-5">
+      <h2 className="font-medium text-navy">Add a person</h2>
       {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
       <div className="grid gap-3 md:grid-cols-2">
         <select value={role} onChange={(e) => { setRole(e.target.value); setUnitId(''); }} className={inputClass}>
@@ -92,10 +84,21 @@ function AddUserForm({ zoneId, structure, onCreated, onCancel }: {
       </div>
       <div className="flex justify-end gap-2">
         <Button type="button" variant="secondary" onClick={onCancel}>Cancel</Button>
-        <Button type="submit" loading={saving}>Create user</Button>
+        <Button type="submit" loading={saving}>Create</Button>
       </div>
     </form>
   );
+}
+
+function StatusBadge({ u }: { u: ZoneUser }) {
+  const [label, style] = !u.is_active
+    ? ['Inactive', 'bg-slate-100 text-slate-600']
+    : u.is_locked
+      ? ['Locked', 'bg-red-50 text-red-700']
+      : u.must_change_pin
+        ? ['Not signed in yet', 'bg-amber-50 text-amber-800']
+        : ['Active', 'bg-green-50 text-green-700'];
+  return <span className={`whitespace-nowrap rounded px-2 py-0.5 text-xs ${style}`}>{label}</span>;
 }
 
 export default function UsersPage() {
@@ -191,103 +194,117 @@ export default function UsersPage() {
     return !q || [u.name, u.phone, u.login_code ?? '', unitName(u)].some((v) => v.toLowerCase().includes(q));
   });
 
-  return (
-    <div className="flex h-screen flex-col overflow-hidden">
-      <Header pageTitle="Users" subtitle="Leaders and pastors in this zone" />
-      <div className="flex-1 overflow-y-auto bg-slate-50 p-8">
-        {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
-        {success && <SuccessAlert message={success} onClose={() => setSuccess(null)} />}
-        {issued && (
-          <div className="mb-6">
-            <CredentialsNotice credentials={issued} />
-            <button onClick={() => setIssued(null)} className="mt-2 text-sm text-slate-600 hover:text-navy">Dismiss</button>
-          </div>
-        )}
-
-        {isLoading ? (
-          <LoadingSpinner />
-        ) : !zoneId ? (
-          <p className="text-slate-600">No zone selected.</p>
-        ) : (
-          <>
-            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, phone, code or unit"
-                className="w-full max-w-sm rounded border border-gray-300 px-3 py-2 text-sm" />
-              {!showAdd && <Button onClick={() => setShowAdd(true)}>Add user</Button>}
-            </div>
-
-            {showAdd && (
-              <AddUserForm
-                zoneId={zoneId}
-                structure={structure}
-                onCancel={() => setShowAdd(false)}
-                onCreated={(creds) => {
-                  setIssued(creds);
-                  setShowAdd(false);
-                  load();
-                }}
-              />
-            )}
-
-            <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
-              <table className="w-full text-left text-sm">
-                <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
-                  <tr>
-                    <th className="px-4 py-3">Name</th>
-                    <th className="px-4 py-3">Role</th>
-                    <th className="px-4 py-3">Unit</th>
-                    <th className="px-4 py-3">Phone</th>
-                    <th className="px-4 py-3">Login code</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3">Last login</th>
-                    <th className="px-4 py-3">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-gray-100">
-                  {visible.map((u) => (
-                    <tr key={u.id} className={u.is_active ? '' : 'bg-slate-50 text-slate-400'}>
-                      <td className="px-4 py-3 font-semibold">{u.name}</td>
-                      <td className="px-4 py-3">{ROLE_LABEL[u.role] ?? u.role}</td>
-                      <td className="px-4 py-3">{unitName(u) || '—'}</td>
-                      <td className="px-4 py-3">{u.phone}</td>
-                      <td className="px-4 py-3 font-mono">{u.login_code || '—'}</td>
-                      <td className="px-4 py-3">
-                        {!u.is_active ? (
-                          <span className="rounded-full bg-slate-200 px-2 py-0.5 text-xs">Inactive</span>
-                        ) : u.is_locked ? (
-                          <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs text-red-700">Locked</span>
-                        ) : u.must_change_pin ? (
-                          <span className="rounded-full bg-amber-100 px-2 py-0.5 text-xs text-amber-800">Awaiting first login</span>
-                        ) : (
-                          <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs text-green-700">Active</span>
-                        )}
-                      </td>
-                      <td className="px-4 py-3">{u.last_login ? new Date(u.last_login).toLocaleDateString() : 'Never'}</td>
-                      <td className="px-4 py-3">
-                        <div className="flex flex-wrap gap-3">
-                          {u.is_active && (
-                            <button onClick={() => resetPin(u)} disabled={busyId === u.id}
-                              className="font-semibold text-navy hover:text-gold disabled:opacity-50">
-                              Reset PIN
-                            </button>
-                          )}
-                          <button onClick={() => setActive(u, !u.is_active)} disabled={busyId === u.id}
-                            className="text-slate-600 hover:text-navy disabled:opacity-50">
-                            {u.is_active ? 'Deactivate' : 'Reactivate'}
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                  {visible.length === 0 && (
-                    <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-500">No users found.</td></tr>
-                  )}
-                </tbody>
-              </table>
-            </div>
-          </>
-        )}
-      </div>
+  const actions = (u: ZoneUser) => (
+    <div className="flex flex-wrap gap-4">
+      {u.is_active && (
+        <button onClick={() => resetPin(u)} disabled={busyId === u.id}
+          className="font-medium text-navy hover:underline disabled:opacity-50">
+          New PIN
+        </button>
+      )}
+      <button onClick={() => setActive(u, !u.is_active)} disabled={busyId === u.id}
+        className="text-slate-600 hover:text-navy disabled:opacity-50">
+        {u.is_active ? 'Deactivate' : 'Reactivate'}
+      </button>
     </div>
+  );
+
+  return (
+    <Page
+      title="People"
+      subtitle="Leaders and pastors in this zone"
+      actions={zoneId && !showAdd ? <Button onClick={() => setShowAdd(true)}>Add person</Button> : undefined}
+    >
+      {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
+      {success && <SuccessAlert message={success} onClose={() => setSuccess(null)} />}
+      {issued && (
+        <div className="mb-6">
+          <CredentialsNotice credentials={issued} />
+          <button onClick={() => setIssued(null)} className="mt-2 text-sm text-slate-500 hover:text-navy">Dismiss</button>
+        </div>
+      )}
+
+      {isLoading ? (
+        <LoadingSpinner />
+      ) : !zoneId ? (
+        <p className="text-slate-600">No zone selected.</p>
+      ) : (
+        <>
+          {showAdd && (
+            <AddUserForm
+              zoneId={zoneId}
+              structure={structure}
+              onCancel={() => setShowAdd(false)}
+              onCreated={(creds) => {
+                setIssued(creds);
+                setShowAdd(false);
+                load();
+              }}
+            />
+          )}
+
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search name, phone, code or unit"
+            type="search" className="mb-4 w-full px-3 py-2 sm:max-w-sm" />
+
+          {visible.length === 0 ? (
+            <p className="rounded-lg border border-gray-200 bg-white px-4 py-6 text-center text-sm text-slate-500">No one matches.</p>
+          ) : (
+            <>
+              {/* Phones: one card per person */}
+              <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white md:hidden">
+                {visible.map((u) => (
+                  <li key={u.id} className={`space-y-1 px-4 py-3 text-sm ${u.is_active ? '' : 'text-slate-400'}`}>
+                    <div className="flex items-start justify-between gap-3">
+                      <p className="font-medium text-slate-900">{u.name}</p>
+                      <StatusBadge u={u} />
+                    </div>
+                    <p className="text-xs text-slate-500">
+                      {ROLE_LABEL[u.role] ?? u.role}{unitName(u) && <> · {unitName(u)}</>}
+                    </p>
+                    <p className="text-xs text-slate-500">
+                      {u.phone}{u.login_code && <> · <span className="font-mono">{u.login_code}</span></>}
+                      {' · '}{u.last_login ? `last in ${new Date(u.last_login).toLocaleDateString()}` : 'never signed in'}
+                    </p>
+                    <div className="pt-1">{actions(u)}</div>
+                  </li>
+                ))}
+              </ul>
+
+              {/* Larger screens: table */}
+              <div className="hidden overflow-x-auto rounded-lg border border-gray-200 bg-white md:block">
+                <table className="w-full text-left text-sm">
+                  <thead className="text-xs text-slate-500">
+                    <tr className="border-b border-gray-100">
+                      <th className="px-4 py-2.5 font-medium">Name</th>
+                      <th className="px-4 py-2.5 font-medium">Role</th>
+                      <th className="px-4 py-2.5 font-medium">Unit</th>
+                      <th className="px-4 py-2.5 font-medium">Phone</th>
+                      <th className="px-4 py-2.5 font-medium">Login code</th>
+                      <th className="px-4 py-2.5 font-medium">Status</th>
+                      <th className="px-4 py-2.5 font-medium">Last sign-in</th>
+                      <th className="px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-gray-100">
+                    {visible.map((u) => (
+                      <tr key={u.id} className={u.is_active ? '' : 'text-slate-400'}>
+                        <td className="px-4 py-2.5 font-medium">{u.name}</td>
+                        <td className="px-4 py-2.5">{ROLE_LABEL[u.role] ?? u.role}</td>
+                        <td className="px-4 py-2.5">{unitName(u) || '—'}</td>
+                        <td className="whitespace-nowrap px-4 py-2.5">{u.phone}</td>
+                        <td className="px-4 py-2.5 font-mono">{u.login_code || '—'}</td>
+                        <td className="px-4 py-2.5"><StatusBadge u={u} /></td>
+                        <td className="whitespace-nowrap px-4 py-2.5">{u.last_login ? new Date(u.last_login).toLocaleDateString() : 'Never'}</td>
+                        <td className="px-4 py-2.5">{actions(u)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </>
+      )}
+    </Page>
   );
 }

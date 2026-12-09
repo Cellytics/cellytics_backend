@@ -7,6 +7,7 @@ import { ErrorAlert } from '@/components/ErrorAlert';
 import { SuccessAlert } from '@/components/SuccessAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { Button } from '@/components/Button';
+import { Page } from '@/components/Page';
 import CreateUnitModal, { type CreateUnitResult, type CreateUnitValues } from '@/components/CreateUnitModal';
 import { apiClient, getErrorMessage } from '@/lib/api';
 import { currentWeekStart, formatMoney, formatNumber } from '@/utils/format';
@@ -21,9 +22,9 @@ interface CellRow extends CellResponse {
 }
 
 const STATUS_STYLE: Record<WeekStatus, string> = {
-  submitted: 'bg-green-100 text-green-700',
-  late: 'bg-yellow-100 text-yellow-700',
-  missing: 'bg-red-100 text-red-700',
+  submitted: 'bg-green-50 text-green-700',
+  late: 'bg-amber-50 text-amber-800',
+  missing: 'bg-red-50 text-red-700',
 };
 const STATUS_LABEL: Record<WeekStatus, string> = {
   submitted: 'On time',
@@ -128,33 +129,45 @@ export default function CellsPage() {
     { submitted: 0, late: 0, missing: 0 } as Record<WeekStatus, number>
   );
 
-  if (isLoading) {
-    return (
-      <div className="flex h-screen items-center justify-center">
-        <LoadingSpinner />
-      </div>
-    );
-  }
+  const actions = (cell: CellRow) => (
+    <div className="flex flex-wrap gap-4">
+      {cell.report ? (
+        <Link href={`/dashboard/reports/${cell.report.id}`} className="font-medium text-navy hover:underline">
+          View report
+        </Link>
+      ) : (
+        <button onClick={() => nudge(cell)} disabled={busyId === cell.id}
+          className="font-medium text-navy hover:underline disabled:opacity-50">
+          Send reminder
+        </button>
+      )}
+      <button onClick={() => regenerate(cell)} disabled={busyId === cell.id}
+        className="text-slate-600 hover:text-navy disabled:opacity-50">
+        New code
+      </button>
+    </div>
+  );
+
+  const badge = (cell: CellRow) => (
+    <span className={`whitespace-nowrap rounded px-2 py-0.5 text-xs font-medium ${STATUS_STYLE[cell.weekStatus]}`}>
+      {STATUS_LABEL[cell.weekStatus]}
+    </span>
+  );
 
   return (
-    <div className="h-screen overflow-y-auto bg-slate-50">
-      <div className="mx-auto w-full max-w-[1500px] px-4 py-5 sm:px-6 lg:px-7">
-        <Link href={`/dashboard/fellowship/${fellowshipId}`}>
-          <Button variant="secondary" className="mb-4">← Back to Dashboard</Button>
-        </Link>
-
-        <div className="mb-5 flex flex-wrap items-start justify-between gap-4 rounded-lg border border-gray-200 bg-white p-5 shadow-sm">
-          <div>
-            <h1 className="font-serif text-2xl font-bold text-navy">Cells</h1>
-            <p className="mt-1 text-slate-500">
-              Report status for the week of {new Date(`${weekStart}T00:00:00`).toLocaleDateString()}
-            </p>
-          </div>
-          <Button onClick={() => setShowCreate(true)} disabled={seniorCells.length === 0}
-            title={seniorCells.length === 0 ? 'Create a senior cell first' : undefined}>
-            Create Cell
-          </Button>
-        </div>
+    <Page
+      wide
+      eyebrow={<Link href={`/dashboard/fellowship/${fellowshipId}`} className="hover:text-navy">← Fellowship</Link>}
+      title="Cells"
+      subtitle={`Week of ${new Date(`${weekStart}T00:00:00`).toLocaleDateString()}`}
+      actions={
+        <Button onClick={() => setShowCreate(true)} disabled={seniorCells.length === 0}
+          title={seniorCells.length === 0 ? 'Create a senior cell first' : undefined}>
+          New cell
+        </Button>
+      }
+    >
+      {isLoading ? <LoadingSpinner /> : (<>
 
         {success && <SuccessAlert message={success} onClose={() => setSuccess(null)} />}
         {error && <ErrorAlert message={error} onClose={() => setError(null)} />}
@@ -166,7 +179,8 @@ export default function CellsPage() {
               <button
                 key={value}
                 onClick={() => setFilter(value)}
-                className={`rounded-full px-4 py-2 text-sm font-semibold transition-colors ${
+                aria-pressed={filter === value}
+                className={`rounded-full px-3 py-1.5 text-sm ${
                   filter === value ? 'bg-navy text-white' : 'border border-gray-200 bg-white text-slate-700 hover:bg-slate-50'
                 }`}
               >
@@ -185,66 +199,67 @@ export default function CellsPage() {
               : 'No cells match this filter.'}
           </div>
         ) : (
-          <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white shadow-sm">
+          <>
+          <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200 bg-white md:hidden">
+            {visible.map((cell) => (
+              <li key={cell.id} className="space-y-1 px-4 py-3 text-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <p className="font-medium text-slate-900">{cell.name}</p>
+                  {badge(cell)}
+                </div>
+                <p className="text-xs text-slate-500">
+                  {cell.senior_cell_name} · {cell.leader_name || 'No leader'}
+                  {cell.login_code && <> · <span className="font-mono">{cell.login_code}</span></>}
+                </p>
+                {cell.report && (
+                  <p className="text-xs text-slate-600">
+                    {formatNumber(cell.report.total_attendance)} attended · {formatNumber(cell.report.souls_won)} souls · {formatMoney(cell.report.finance_total, cell.report.currency)}
+                  </p>
+                )}
+                <div className="pt-1">{actions(cell)}</div>
+              </li>
+            ))}
+          </ul>
+
+          <div className="hidden overflow-x-auto rounded-lg border border-gray-200 bg-white md:block">
             <table className="w-full text-left text-sm">
-              <thead className="bg-slate-50 text-xs font-semibold uppercase text-slate-600">
-                <tr>
-                  <th className="px-4 py-3">Cell</th>
-                  <th className="px-4 py-3">Senior cell</th>
-                  <th className="px-4 py-3">Leader</th>
-                  <th className="px-4 py-3">Login code</th>
-                  <th className="px-4 py-3">Meets</th>
-                  <th className="px-4 py-3">This week</th>
-                  <th className="px-4 py-3 text-right">Attendance</th>
-                  <th className="px-4 py-3 text-right">Souls won</th>
-                  <th className="px-4 py-3 text-right">Collections</th>
-                  <th className="px-4 py-3">Actions</th>
+              <thead className="text-xs text-slate-500">
+                <tr className="border-b border-gray-100">
+                  <th className="px-4 py-2.5 font-medium">Cell</th>
+                  <th className="px-4 py-2.5 font-medium">Senior cell</th>
+                  <th className="px-4 py-2.5 font-medium">Leader</th>
+                  <th className="px-4 py-2.5 font-medium">Login code</th>
+                  <th className="px-4 py-2.5 font-medium">Meets</th>
+                  <th className="px-4 py-2.5 font-medium">This week</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Attendance</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Souls won</th>
+                  <th className="px-4 py-2.5 text-right font-medium">Collections</th>
+                  <th className="px-4 py-2.5 font-medium"><span className="sr-only">Actions</span></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
                 {visible.map((cell) => (
-                  <tr key={cell.id} className="hover:bg-slate-50">
-                    <td className="px-4 py-3 font-semibold text-slate-900">{cell.name}</td>
-                    <td className="px-4 py-3 text-slate-700">{cell.senior_cell_name}</td>
-                    <td className="px-4 py-3 text-slate-700">{cell.leader_name || <span className="text-slate-400">Unassigned</span>}</td>
-                    <td className="px-4 py-3 font-mono text-slate-700">{cell.login_code || '—'}</td>
-                    <td className="px-4 py-3 capitalize text-slate-700">
+                  <tr key={cell.id}>
+                    <td className="px-4 py-2.5 font-medium text-slate-900">{cell.name}</td>
+                    <td className="px-4 py-2.5 text-slate-700">{cell.senior_cell_name}</td>
+                    <td className="px-4 py-2.5 text-slate-700">{cell.leader_name || <span className="text-slate-400">No leader</span>}</td>
+                    <td className="px-4 py-2.5 font-mono text-slate-700">{cell.login_code || '—'}</td>
+                    <td className="px-4 py-2.5 capitalize text-slate-700">
                       {cell.default_meeting_day}{cell.meeting_time ? ` ${cell.meeting_time}` : ''}
                     </td>
-                    <td className="px-4 py-3">
-                      <span className={`rounded-full px-3 py-1 text-xs font-bold ${STATUS_STYLE[cell.weekStatus]}`}>
-                        {STATUS_LABEL[cell.weekStatus]}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatNumber(cell.report.total_attendance) : '—'}</td>
-                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatNumber(cell.report.souls_won) : '—'}</td>
-                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatMoney(cell.report.finance_total, cell.report.currency) : '—'}</td>
-                    <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-3">
-                        {cell.report ? (
-                          <Link href={`/dashboard/reports/${cell.report.id}`}
-                            className="font-semibold text-navy hover:text-gold">
-                            View report
-                          </Link>
-                        ) : (
-                          <button onClick={() => nudge(cell)} disabled={busyId === cell.id}
-                            className="font-semibold text-navy hover:text-gold disabled:opacity-50">
-                            Send reminder
-                          </button>
-                        )}
-                        <button onClick={() => regenerate(cell)} disabled={busyId === cell.id}
-                          className="text-slate-600 hover:text-navy disabled:opacity-50">
-                          New code
-                        </button>
-                      </div>
-                    </td>
+                    <td className="px-4 py-2.5">{badge(cell)}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{cell.report ? formatNumber(cell.report.total_attendance) : '—'}</td>
+                    <td className="px-4 py-2.5 text-right tabular-nums text-slate-700">{cell.report ? formatNumber(cell.report.souls_won) : '—'}</td>
+                    <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums text-slate-700">{cell.report ? formatMoney(cell.report.finance_total, cell.report.currency) : '—'}</td>
+                    <td className="px-4 py-2.5">{actions(cell)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
+          </>
         )}
-      </div>
+      </>)}
 
       <CreateUnitModal
         kind="cell"
@@ -253,6 +268,6 @@ export default function CellsPage() {
         onSubmit={createCell}
         seniorCells={seniorCells}
       />
-    </div>
+    </Page>
   );
 }

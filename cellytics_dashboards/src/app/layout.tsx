@@ -1,15 +1,3 @@
-/**
- * ROOT LAYOUT
- * 
- * This wraps the ENTIRE app.
- * Every page you visit goes through this layout.
- * 
- * Here we:
- * 1. Set up global styles (Tailwind)
- * 2. Initialize the AuthProvider
- * 3. Configure fonts and metadata
- */
-
 import type { Metadata, Viewport } from 'next';
 import { AuthProvider } from '@/context/AuthContext';
 import './globals.css';
@@ -29,15 +17,10 @@ export const viewport: Viewport = {
   viewportFit: 'cover',
 };
 
-export default function RootLayout({
-  children,
-}: {
-  children: React.ReactNode;
-}) {
+export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="bg-gray-50">
-        {/* AuthProvider wraps everything so all pages have access to auth context */}
+      <body className="bg-slate-50 text-slate-900 antialiased">
         <AuthProvider>{children}</AuthProvider>
       </body>
     </html>
