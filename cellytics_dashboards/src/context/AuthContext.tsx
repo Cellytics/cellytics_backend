@@ -29,6 +29,9 @@ const clearSession = () => {
   localStorage.removeItem(USER_KEY);
 };
 
+/** Cell leaders use the light app under /app, with its own sign-in screens. */
+const inLeaderApp = () => typeof window !== 'undefined' && window.location.pathname.startsWith('/app');
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [isLoading, setIsLoading] = useState(true);
@@ -68,10 +71,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearSession();
         setUser(null);
         setError('Your session has ended. Please sign in again.');
-        router.push('/login');
+        router.push(inLeaderApp() ? '/app/login' : '/login');
       } else if (detail.type === 'pin-change-required') {
         setUser((current) => (current ? { ...current, must_change_pin: true } : current));
-        router.push('/change-pin');
+        router.push(inLeaderApp() ? '/app/pin' : '/change-pin');
       }
     };
     window.addEventListener(AUTH_EVENT, onAuthEvent);

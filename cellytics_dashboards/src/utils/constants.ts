@@ -5,8 +5,10 @@
  * Makes it easy to change things later.
  */
 
-// Backend API base URL - will come from environment variable
-export const API_BASE_URL = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8000';
+// The browser calls the API on this site's own address; next.config.js passes
+// /api/* on to the backend. Some networks cannot reach the backend host
+// directly but can reach this site, so nothing in the browser talks to it.
+export const API_BASE_URL = '';
 
 // Auth storage key
 export const AUTH_TOKEN_KEY = 'auth_token';

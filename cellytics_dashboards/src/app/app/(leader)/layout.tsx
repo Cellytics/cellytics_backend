@@ -13,8 +13,8 @@ export default function LeaderAppLayout({ children }: { children: React.ReactNod
 
   useEffect(() => {
     if (isLoading) return;
-    if (!isAuthenticated) router.replace('/login');
-    else if (mustChangePin) router.replace('/change-pin');
+    if (!isAuthenticated) router.replace('/app/login');
+    else if (mustChangePin) router.replace('/app/pin');
     else if (user?.role !== 'cell_leader') router.replace('/dashboard');
   }, [isLoading, isAuthenticated, mustChangePin, user, router]);
 
