@@ -47,7 +47,16 @@ class Settings(BaseSettings):
     # URL every 5 minutes. Leave unset locally so dev servers don't ping prod.
     keepalive_url: Optional[str] = None
 
-    # ── Storage (Appwrite) ───────────────────────────────────────────────────
+    # ── Photo storage ────────────────────────────────────────────────────────
+    # Cloudflare R2 is used when all its values are set, else Appwrite, else
+    # the database. Any photo the chosen storage refuses goes to the database.
+    r2_account_id: Optional[str] = None
+    r2_access_key_id: Optional[str] = None
+    r2_secret_access_key: Optional[str] = None
+    r2_bucket: Optional[str] = None
+    # The bucket's public address, e.g. https://pub-xxxx.r2.dev
+    r2_public_url: Optional[str] = None
+
     appwrite_endpoint: Optional[str] = None
     appwrite_project_id: Optional[str] = None
     appwrite_api_key: Optional[str] = None
@@ -68,6 +77,11 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def r2_configured(self) -> bool:
+        return all([self.r2_account_id, self.r2_access_key_id, self.r2_secret_access_key,
+                    self.r2_bucket, self.r2_public_url])
 
     @property
     def appwrite_configured(self) -> bool:

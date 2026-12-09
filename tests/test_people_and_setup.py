@@ -159,6 +159,84 @@ async def test_photo_upload_falls_back_when_appwrite_is_blocked(client, org, mon
     assert served.status_code == 200 and served.headers["content-type"] == "image/jpeg"
 
 
+def _r2_settings(monkeypatch):
+    from config import get_settings
+    from routers import uploads
+
+    settings = get_settings().model_copy(update={
+        "r2_account_id": "acct", "r2_access_key_id": "id", "r2_secret_access_key": "secret",
+        "r2_bucket": "cellytics-photos", "r2_public_url": "https://pub-test.r2.dev/",
+    })
+    monkeypatch.setattr(uploads, "get_settings", lambda: settings)
+    return uploads
+
+
+async def test_photo_upload_to_r2(client, org, monkeypatch):
+    uploads = _r2_settings(monkeypatch)
+    calls = []
+
+    class FakeR2:
+        def put_object(self, **kw):
+            calls.append(kw)
+
+    monkeypatch.setattr(uploads, "_r2_client", lambda *a: FakeR2())
+
+    r = await client.post("/api/uploads/report-photo", headers=await auth_headers(client, "CA1"),
+                          files={"file": ("meeting.jpg", jpeg((800, 600)), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    [put] = calls
+    assert put["Bucket"] == "cellytics-photos"
+    assert put["ContentType"] == "image/jpeg"
+    assert put["Key"].startswith("photos/") and put["Key"].endswith(".jpg")
+    assert put["Body"][:3] == b"\xff\xd8\xff"
+    assert r.json()["url"] == f"https://pub-test.r2.dev/{put['Key']}"
+
+
+async def test_photo_upload_falls_back_when_r2_fails(client, org, monkeypatch):
+    from botocore.exceptions import ClientError
+
+    uploads = _r2_settings(monkeypatch)
+
+    class BrokenR2:
+        def put_object(self, **kw):
+            raise ClientError({"Error": {"Code": "AccessDenied", "Message": "denied"}}, "PutObject")
+
+    monkeypatch.setattr(uploads, "_r2_client", lambda *a: BrokenR2())
+
+    r = await client.post("/api/uploads/report-photo", headers=await auth_headers(client, "CA1"),
+                          files={"file": ("meeting.jpg", jpeg((800, 600)), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    assert "/api/photos/" in r.json()["url"]
+
+
+async def test_pdf_only_fetches_photos_from_our_storage(monkeypatch):
+    uploads = _r2_settings(monkeypatch)
+    fetched = []
+
+    class FakeClient:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url):
+            fetched.append(url)
+
+            class R:
+                status_code = 200
+                content = b"img"
+            return R()
+
+    monkeypatch.setattr(uploads.httpx, "AsyncClient", FakeClient)
+    assert await uploads.load_photo_bytes(None, "https://pub-test.r2.dev/photos/2026/12/a.jpg") == b"img"
+    assert await uploads.load_photo_bytes(None, "https://evil.example/photos/a.jpg") is None
+    assert fetched == ["https://pub-test.r2.dev/photos/2026/12/a.jpg"]
+
+
 async def test_upload_rejects_non_images(client, org):
     r = await client.post("/api/uploads/photo", headers=await auth_headers(client, "CA1"),
                           files={"file": ("x.txt", b"not an image at all", "text/plain")})
