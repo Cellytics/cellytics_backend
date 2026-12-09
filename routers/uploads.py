@@ -1,14 +1,17 @@
 """Photo uploads (report photos and profile pictures).
 
-Photos go to Appwrite Storage when it is configured. Otherwise, or whenever
-Appwrite refuses or cannot be reached, they are kept in the database (table
-stored_photos) and served from /api/photos/{id}, so uploads never depend on
-external storage.
+Photos go to Cloudflare R2 when it is configured, else to Appwrite Storage.
+Otherwise, or whenever that storage refuses or cannot be reached, they are
+kept in the database (table stored_photos) and served from /api/photos/{id},
+so uploads never depend on external storage.
 """
 
+import asyncio
 import io
 import logging
 import uuid
+from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Optional
 from uuid import UUID
 
@@ -88,7 +91,39 @@ def _public_base(request: Request) -> str:
 
 
 class StorageUnavailable(Exception):
-    """Appwrite refused or could not be reached."""
+    """The photo storage refused the file or could not be reached."""
+
+
+@lru_cache(maxsize=1)
+def _r2_client(account_id: str, key_id: str, secret: str):
+    import boto3
+    from botocore.config import Config
+
+    return boto3.client(
+        "s3",
+        endpoint_url=f"https://{account_id}.r2.cloudflarestorage.com",
+        aws_access_key_id=key_id,
+        aws_secret_access_key=secret,
+        region_name="auto",
+        config=Config(connect_timeout=10, read_timeout=60, retries={"max_attempts": 2}),
+    )
+
+
+async def _store_in_r2(content: bytes, mime: str, ext: str) -> dict:
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    s = get_settings()
+    key = f"photos/{datetime.now(timezone.utc):%Y/%m}/{uuid.uuid4().hex}.{ext}"
+    client = _r2_client(s.r2_account_id, s.r2_access_key_id, s.r2_secret_access_key)
+    try:
+        await asyncio.to_thread(
+            client.put_object,
+            Bucket=s.r2_bucket, Key=key, Body=content, ContentType=mime,
+            CacheControl="public, max-age=31536000, immutable",
+        )
+    except (BotoCoreError, ClientError) as exc:
+        raise StorageUnavailable(f"R2: {exc}") from exc
+    return {"file_id": key, "url": f"{s.r2_public_url.rstrip('/')}/{key}"}
 
 
 async def _store_in_appwrite(content: bytes, mime: str, ext: str) -> dict:
@@ -106,9 +141,9 @@ async def _store_in_appwrite(content: bytes, mime: str, ext: str) -> dict:
                 files={"file": (f"{file_id}.{ext}", content, mime)},
             )
     except httpx.HTTPError as exc:
-        raise StorageUnavailable(f"request failed: {exc!r}") from exc
+        raise StorageUnavailable(f"Appwrite request failed: {exc!r}") from exc
     if response.status_code >= 400:
-        raise StorageUnavailable(f"rejected: {response.status_code} {response.text[:300]}")
+        raise StorageUnavailable(f"Appwrite: {response.status_code} {response.text[:300]}")
     return {
         "file_id": file_id,
         "url": f"{endpoint}/storage/buckets/{s.appwrite_bucket_id}/files/{file_id}/view"
@@ -145,13 +180,15 @@ async def upload_photo(
         raise HTTPException(status_code=415, detail="Only JPEG, PNG, WebP or HEIC images are allowed")
     mime, ext = detected
 
-    if settings.appwrite_configured:
+    store = (_store_in_r2 if settings.r2_configured
+             else _store_in_appwrite if settings.appwrite_configured else None)
+    if store:
         try:
-            return await _store_in_appwrite(content, mime, ext)
+            return await store(content, mime, ext)
         except StorageUnavailable as exc:
             # A report must never be stuck on outside storage: keep the photo
-            # in the database instead, as when Appwrite is not configured.
-            logger.error("Appwrite unavailable (%s); storing the photo in the database", exc)
+            # in the database instead, as when no storage is configured.
+            logger.error("Photo storage unavailable (%s); storing the photo in the database", exc)
     return await _store_in_database(session, request, current_user, content, mime)
 
 
@@ -181,8 +218,9 @@ async def load_photo_bytes(session: AsyncSession, url: str) -> Optional[bytes]:
         return photo.data if photo else None
     # Only fetch from our own storage: report URLs come from users, and the
     # server must not be steered into requesting arbitrary addresses.
-    endpoint = (get_settings().appwrite_endpoint or "").rstrip("/")
-    if not endpoint or not url.startswith(endpoint + "/"):
+    s = get_settings()
+    ours = [base.rstrip("/") + "/" for base in (s.r2_public_url, s.appwrite_endpoint) if base]
+    if not any(url.startswith(base) for base in ours):
         return None
     try:
         async with httpx.AsyncClient(timeout=10, follow_redirects=True) as client:

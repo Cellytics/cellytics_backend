@@ -11,6 +11,9 @@ passlib[bcrypt]==1.7.4
 bcrypt==4.0.1
 python-dotenv==1.0.0
 httpx==0.25.2
+# Cloudflare R2 photo storage (S3 API). 1.35.x: later versions send checksum
+# headers R2 does not fully accept.
+boto3==1.35.99
 apscheduler==3.10.4
 # Branded report PDFs
 reportlab==4.2.5
