@@ -129,6 +129,36 @@ async def test_photo_upload_to_appwrite(client, org, monkeypatch):
     assert r.json()["url"].startswith("https://appwrite.test/v1/storage/buckets/bucket/files/")
 
 
+async def test_photo_upload_falls_back_when_appwrite_is_blocked(client, org, monkeypatch):
+    """A blocked or unreachable Appwrite must not leave reports stuck on phones."""
+    import httpx
+
+    from config import get_settings
+    from routers import uploads
+
+    settings = get_settings().model_copy(update={
+        "appwrite_endpoint": "https://appwrite.test/v1", "appwrite_project_id": "proj",
+        "appwrite_api_key": "key", "appwrite_bucket_id": "bucket",
+    })
+    monkeypatch.setattr(uploads, "get_settings", lambda: settings)
+
+    def blocked(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(403, json={"message": "Access to this resource is blocked.",
+                                         "code": 403, "type": "general_resource_blocked"})
+
+    real_client = httpx.AsyncClient
+    monkeypatch.setattr(uploads.httpx, "AsyncClient",
+                        lambda **kw: real_client(transport=httpx.MockTransport(blocked), **kw))
+
+    r = await client.post("/api/uploads/report-photo", headers=await auth_headers(client, "CA1"),
+                          files={"file": ("meeting.jpg", jpeg((800, 600)), "image/jpeg")})
+    assert r.status_code == 200, r.text
+    url = r.json()["url"]
+    assert "/api/photos/" in url
+    served = await client.get(url.replace("http://test", ""))
+    assert served.status_code == 200 and served.headers["content-type"] == "image/jpeg"
+
+
 async def test_upload_rejects_non_images(client, org):
     r = await client.post("/api/uploads/photo", headers=await auth_headers(client, "CA1"),
                           files={"file": ("x.txt", b"not an image at all", "text/plain")})

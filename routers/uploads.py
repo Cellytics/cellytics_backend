@@ -1,8 +1,9 @@
 """Photo uploads (report photos and profile pictures).
 
-Photos go to Appwrite Storage when it is configured. Otherwise they are kept
-in the database (table stored_photos) and served from /api/photos/{id}, so
-uploads work without any external storage set up.
+Photos go to Appwrite Storage when it is configured. Otherwise, or whenever
+Appwrite refuses or cannot be reached, they are kept in the database (table
+stored_photos) and served from /api/photos/{id}, so uploads never depend on
+external storage.
 """
 
 import io
@@ -86,6 +87,10 @@ def _public_base(request: Request) -> str:
     return (get_settings().public_api_url or str(request.base_url)).rstrip("/")
 
 
+class StorageUnavailable(Exception):
+    """Appwrite refused or could not be reached."""
+
+
 async def _store_in_appwrite(content: bytes, mime: str, ext: str) -> dict:
     s = get_settings()
     endpoint = s.appwrite_endpoint.rstrip("/")
@@ -100,12 +105,10 @@ async def _store_in_appwrite(content: bytes, mime: str, ext: str) -> dict:
                 data={"fileId": file_id, "permissions[]": ['read("any")']},
                 files={"file": (f"{file_id}.{ext}", content, mime)},
             )
-    except httpx.HTTPError:
-        logger.exception("Appwrite upload request failed")
-        raise HTTPException(status_code=502, detail="Photo upload failed. Please try again.")
+    except httpx.HTTPError as exc:
+        raise StorageUnavailable(f"request failed: {exc!r}") from exc
     if response.status_code >= 400:
-        logger.error("Appwrite upload rejected: %s %s", response.status_code, response.text[:500])
-        raise HTTPException(status_code=502, detail="Photo upload failed. Please try again.")
+        raise StorageUnavailable(f"rejected: {response.status_code} {response.text[:300]}")
     return {
         "file_id": file_id,
         "url": f"{endpoint}/storage/buckets/{s.appwrite_bucket_id}/files/{file_id}/view"
@@ -143,7 +146,12 @@ async def upload_photo(
     mime, ext = detected
 
     if settings.appwrite_configured:
-        return await _store_in_appwrite(content, mime, ext)
+        try:
+            return await _store_in_appwrite(content, mime, ext)
+        except StorageUnavailable as exc:
+            # A report must never be stuck on outside storage: keep the photo
+            # in the database instead, as when Appwrite is not configured.
+            logger.error("Appwrite unavailable (%s); storing the photo in the database", exc)
     return await _store_in_database(session, request, current_user, content, mime)
 
 
