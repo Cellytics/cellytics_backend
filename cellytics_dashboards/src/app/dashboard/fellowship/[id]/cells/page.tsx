@@ -218,11 +218,11 @@ export default function CellsPage() {
                     </td>
                     <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatNumber(cell.report.total_attendance) : '—'}</td>
                     <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatNumber(cell.report.souls_won) : '—'}</td>
-                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatMoney(cell.report.finance_total) : '—'}</td>
+                    <td className="px-4 py-3 text-right text-slate-700">{cell.report ? formatMoney(cell.report.finance_total, cell.report.currency) : '—'}</td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap gap-3">
                         {cell.report ? (
-                          <Link href={`/dashboard/fellowship/${fellowshipId}/reports/${cell.report.id}`}
+                          <Link href={`/dashboard/reports/${cell.report.id}`}
                             className="font-semibold text-navy hover:text-gold">
                             View report
                           </Link>

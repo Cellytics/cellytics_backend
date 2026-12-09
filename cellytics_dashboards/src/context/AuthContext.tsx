@@ -109,6 +109,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  /** Replace the signed-in user after a profile change. */
+  const updateUser = useCallback((next: User) => {
+    localStorage.setItem(USER_KEY, JSON.stringify(next));
+    setUser(next);
+  }, []);
+
   const logout = useCallback(() => {
     clearSession();
     setUser(null);
@@ -122,6 +128,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     mustChangePin: !!user?.must_change_pin,
     login,
     changePin,
+    updateUser,
     logout,
     error,
   };

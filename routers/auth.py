@@ -101,6 +101,8 @@ async def build_user_response(session: AsyncSession, user: User) -> UserResponse
         senior_cell_name=await name_of(SeniorCell, user.senior_cell_id),
         fellowship_name=await name_of(Fellowship, user.fellowship_id),
         zone_name=await name_of(Zone, user.zone_id),
+        email=user.email,
+        photo_url=user.photo_url,
         is_active=bool(user.is_active),
         must_change_pin=bool(user.must_change_pin),
         preferred_locale=user.preferred_locale,

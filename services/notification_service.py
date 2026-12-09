@@ -61,12 +61,17 @@ async def notify_user(
     message: str,
     notification_type: str,
     title: str = "Cellytics",
+    data: Optional[dict] = None,
 ) -> Notification:
-    """Store a notification for `user` and try to push it. Commits."""
+    """Store a notification for `user` and try to push it. Commits.
+
+    `data` travels with the push so the app can open the right screen.
+    """
     notification = Notification(
         user_id=user.id,
         message=message,
         type=notification_type,
+        data=data or None,
         fcm_token=user.fcm_token,
         is_sent=False,
     )
@@ -74,7 +79,8 @@ async def notify_user(
     if user.fcm_token and _init_firebase():
         try:
             message_id = await run_in_threadpool(
-                _send_push_sync, user.fcm_token, title, message, {"type": notification_type}
+                _send_push_sync, user.fcm_token, title, message,
+                {"type": notification_type, **(data or {})},
             )
             notification.is_sent = True
             notification.sent_at = utcnow()

@@ -3,7 +3,8 @@
  *
  *   zonal_admin / zonal_pastor / system_admin -> /dashboard/zone
  *   fellowship_pastor                         -> /dashboard/fellowship/{id}
- *   cell / senior cell leaders                -> use the mobile app
+ *   senior_cell_leader                        -> /dashboard/senior-cell/{id}
+ *   cell_leader                               -> /app (the light web app)
  */
 
 'use client';
@@ -25,6 +26,10 @@ export default function DashboardPage() {
     if (user.role === 'fellowship_pastor' && user.fellowship_id) {
       return `/dashboard/fellowship/${user.fellowship_id}`;
     }
+    if (user.role === 'senior_cell_leader' && user.senior_cell_id) {
+      return `/dashboard/senior-cell/${user.senior_cell_id}`;
+    }
+    if (user.role === 'cell_leader') return '/app';
     return null;
   })();
 
@@ -37,11 +42,9 @@ export default function DashboardPage() {
   return (
     <div className="flex h-screen items-center justify-center p-6">
       <div className="max-w-md rounded-lg border border-gray-200 bg-white p-8 text-center shadow-sm">
-        <h1 className="text-xl font-semibold text-navy">Use the Cellytics mobile app</h1>
+        <h1 className="text-xl font-semibold text-navy">Nothing to show yet</h1>
         <p className="mt-3 text-slate-600">
-          {user?.role === 'cell_leader' || user?.role === 'senior_cell_leader'
-            ? 'Cell and senior cell leaders submit and review reports in the mobile app.'
-            : 'Your account is not linked to a fellowship or zone yet. Contact your administrator.'}
+          Your account is not linked to a cell, fellowship or zone yet. Ask your administrator to link it.
         </p>
         <Button className="mt-6" variant="secondary" onClick={() => { logout(); router.replace('/login'); }}>
           Sign out

@@ -4,7 +4,7 @@ import logging
 from contextlib import asynccontextmanager
 
 import httpx
-from apscheduler.schedulers.background import BackgroundScheduler
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.utils import get_openapi
@@ -13,8 +13,11 @@ from sqlalchemy import text
 
 from config import get_settings
 from database import AsyncSessionLocal, close_db
-from routers import admin, auth, dashboards, notifications, public, reports, uploads, users
-from utils.helpers import utcnow
+from routers import (
+    admin, auth, dashboards, members, notifications, public, reports, uploads, users,
+)
+from services.reminder_service import send_report_reminders
+from utils.helpers import REPORT_TZ, utcnow
 
 settings = get_settings()
 
@@ -26,10 +29,19 @@ logger = logging.getLogger("cellytics")
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
-# KEEP-ALIVE (Render free tier sleeps after ~15 min idle)
+# SCHEDULED JOBS: keep-alive ping (Render free tier sleeps after ~15 min idle)
+# and the daily report reminder.
 # ═══════════════════════════════════════════════════════════════════════════════
 
-scheduler = BackgroundScheduler()
+scheduler = AsyncIOScheduler(timezone=REPORT_TZ)
+
+
+async def remind_missing_reports() -> None:
+    try:
+        async with AsyncSessionLocal() as session:
+            await send_report_reminders(session)
+    except Exception:  # never let the scheduler die
+        logger.exception("Report reminders failed")
 
 
 def ping_keepalive() -> None:
@@ -44,10 +56,16 @@ def ping_keepalive() -> None:
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     logger.info("Cellytics API starting (environment=%s)", settings.environment)
-    if settings.keepalive_url and not scheduler.running:
+    if settings.keepalive_url:
         scheduler.add_job(ping_keepalive, "interval", minutes=5, id="keep_alive_ping")
-        scheduler.start()
         logger.info("Keep-alive ping enabled for %s", settings.keepalive_url)
+    if 0 <= settings.reminder_hour <= 23 and settings.environment != "test":
+        scheduler.add_job(remind_missing_reports, "cron", day_of_week="tue-sat",
+                          hour=settings.reminder_hour, id="report_reminders")
+        logger.info("Daily report reminders at %02d:00 WAT, Tuesday to Saturday",
+                    settings.reminder_hour)
+    if scheduler.get_jobs() and not scheduler.running:
+        scheduler.start()
     yield
     if scheduler.running:
         scheduler.shutdown(wait=False)
@@ -153,3 +171,4 @@ app.include_router(dashboards.router, prefix="/api", tags=["Dashboards"])
 app.include_router(notifications.router, prefix="/api", tags=["Notifications"])
 app.include_router(uploads.router, prefix="/api", tags=["Uploads"])
 app.include_router(users.router, prefix="/api", tags=["Users"])
+app.include_router(members.router, prefix="/api", tags=["Cell members"])

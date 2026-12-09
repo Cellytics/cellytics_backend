@@ -39,3 +39,36 @@ async def test_ping_leader_requires_leader_in_fellowship(client, org):
     other = await client.post(f"/api/dashboards/fellowship/{org.fellowship_a.id}/ping-leader"
                               f"?leader_id={org.cell_leader_b.id}", headers=pastor)
     assert other.status_code == 404
+
+
+async def test_overview_counts_real_reports(client, org):
+    from datetime import timedelta
+
+    from utils.helpers import local_today, week_start_for
+
+    leader = await auth_headers(client, "CA1")
+    monday = week_start_for(local_today())
+    r = await client.post("/api/reports/submit", headers=leader, json=report_payload(
+        org.cell_a.id, monday.isoformat(), total_attendance=15, souls_won=2))
+    assert r.status_code == 200, r.text
+
+    zone = await auth_headers(client, "ZA")
+    data = (await client.get(f"/api/dashboards/overview/zone/{org.zone_a.id}", headers=zone)).json()
+    assert data["name"] == "Zone A"
+    assert data["totals"]["attendance"] == 15 and data["totals"]["souls_won"] == 2
+    assert data["totals"]["cells"] == 2 and data["totals"]["submission_rate"] == 50.0
+    assert data["this_week"]["missing"] == 1
+    assert data["this_week"]["missing_cells"][0]["cell_name"] == "Cell A2"
+    assert data["trend"][-1] == {**data["trend"][-1], "week_start": monday.isoformat(), "attendance": 15}
+    assert len(data["trend"]) == 12
+    assert data["breakdown"][0]["name"] == "Fellowship A"
+    assert data["review"]["pending"] == 1
+
+    sc = (await client.get(f"/api/dashboards/overview/senior-cell/{org.senior_cell_a.id}?period=month",
+                           headers=await auth_headers(client, "SA"))).json()
+    assert [g["name"] for g in sc["breakdown"]] == ["Cell A1", "Cell A2"]
+    assert sc["breakdown"][0]["reports"] == 1
+
+    other = await client.get(f"/api/dashboards/overview/zone/{org.zone_a.id}",
+                             headers=await auth_headers(client, "ZB"))
+    assert other.status_code == 403

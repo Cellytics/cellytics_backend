@@ -72,6 +72,8 @@ class UserResponse(BaseModel):
     senior_cell_name: Optional[str] = None
     fellowship_name: Optional[str] = None
     zone_name: Optional[str] = None
+    email: Optional[str] = None
+    photo_url: Optional[str] = None
     is_active: bool
     must_change_pin: bool = False
     preferred_locale: Optional[str] = None
@@ -268,6 +270,50 @@ class CellCreate(LeaderFields):
     _time = validator("meeting_time", allow_reuse=True)(_validate_meeting_time)
 
 
+class StructureCell(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    leader_name: Optional[str] = Field(None, max_length=100)
+    leader_phone: Optional[str] = None
+    default_meeting_day: str = "monday"
+
+    _phone = validator("leader_phone", allow_reuse=True)(validate_phone_number)
+    _day = validator("default_meeting_day", allow_reuse=True)(_validate_meeting_day)
+
+
+class StructureSeniorCell(BaseModel):
+    # Either an existing senior cell (id) to add cells to, or a new one (name)
+    id: Optional[UUID] = None
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    leader_name: Optional[str] = Field(None, max_length=100)
+    leader_phone: Optional[str] = None
+    cells: List[StructureCell] = Field(default_factory=list, max_length=50)
+
+    _phone = validator("leader_phone", allow_reuse=True)(validate_phone_number)
+
+    @model_validator(mode="after")
+    def _id_or_name(self):
+        if not self.id and not (self.name or "").strip():
+            raise ValueError("Each senior cell needs a name")
+        return self
+
+
+class StructureCreate(BaseModel):
+    """Senior cells and cells for a fellowship, set up in one step."""
+    fellowship_id: UUID
+    senior_cells: List[StructureSeniorCell] = Field(..., min_length=1, max_length=50)
+
+
+class IssuedLogin(BaseModel):
+    unit_type: str  # senior_cell | cell
+    unit_id: str
+    unit_name: str
+    parent_name: str
+    login_code: str
+    leader_name: Optional[str] = None
+    leader_phone: Optional[str] = None
+    initial_pin: Optional[str] = None
+
+
 class CellUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     default_meeting_day: Optional[str] = None
@@ -375,6 +421,34 @@ class SoulWinningRecord(BaseModel):
     response: Optional[str] = Field(None, max_length=500)
 
 
+MAX_REPORT_PHOTOS = 2
+
+
+# Plain-http photo links are accepted only from a local development server.
+_DEV_HOSTS = ("http://localhost", "http://127.0.0.1", "http://10.0.2.2", "http://test/")
+
+
+def validate_photo_url(v: str) -> str:
+    """Photo links must be https (http only from a local server, outside production)."""
+    from config import get_settings
+
+    allowed = ("https://",) if get_settings().is_production else ("https://", *_DEV_HOSTS)
+    if not isinstance(v, str) or not v.startswith(allowed) or len(v) > 1000:
+        raise ValueError("Photo URLs must be https URLs")
+    return v
+
+
+class ReportPhoto(BaseModel):
+    url: str = Field(..., max_length=1000)
+    # When the picture was taken (camera time, or the photo's EXIF date)
+    taken_at: Optional[datetime] = None
+    source: Optional[str] = Field(None, pattern="^(camera|gallery)$")
+
+    @validator("url")
+    def _url(cls, v):
+        return validate_photo_url(v)
+
+
 class CellReportSubmit(BaseModel):
     cell_id: UUID
     meeting_date: date
@@ -403,8 +477,8 @@ class CellReportSubmit(BaseModel):
     souls_won: int = NonNegInt()
     souls_on_tracker: int = NonNegInt()
 
-    # Finances (exact decimals, never floats)
-    finance_oblation: Decimal = Money()
+    # Finances (exact decimals, never floats), in `currency`
+    currency: str = Field("XAF", pattern=r"^[A-Z]{3}$")
     finance_offerings: Decimal = Money()
     finance_tithes: Decimal = Money()
     finance_thanksgiving: Decimal = Money()
@@ -412,6 +486,9 @@ class CellReportSubmit(BaseModel):
     finance_partnership: Decimal = Money()
     finance_first_fruits: Decimal = Money()
     finance_collected_by: Optional[str] = Field(None, max_length=100)
+    # Older app builds send oblation separately. It is the same giving as
+    # offerings, so it is added to offerings.
+    finance_oblation: Decimal = Field(Decimal("0"), ge=0, le=Decimal("9999999999"))
 
     # Text fields
     testimonies: Optional[str] = Field(None, max_length=5000)
@@ -424,8 +501,15 @@ class CellReportSubmit(BaseModel):
     pastors_remarks: Optional[str] = Field(None, max_length=5000)
     other_info: Optional[str] = Field(None, max_length=5000)
 
-    # Photos (FR-2.9: 1-2 per report), URLs returned by /api/uploads/report-photo
-    photo_urls: List[str] = Field(default_factory=list, max_length=2)
+    # Photos (FR-2.9: 1-2 per report), uploaded via /api/uploads/report-photo.
+    # New clients send `photos` with capture details; older ones `photo_urls`.
+    photos: List[ReportPhoto] = Field(default_factory=list, max_length=MAX_REPORT_PHOTOS)
+    photo_urls: List[str] = Field(default_factory=list, max_length=MAX_REPORT_PHOTOS)
+
+    # Set by the apps for every report, so an offline retry is idempotent.
+    client_id: Optional[str] = Field(None, min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_-]+$")
+    # True when the report was written offline and sent later by the outbox.
+    synced_from_offline: bool = False
 
     @validator("bible_class_teachers", each_item=True)
     def _teacher_len(cls, v):
@@ -434,14 +518,62 @@ class CellReportSubmit(BaseModel):
         return v
 
     @validator("photo_urls", each_item=True)
-    def _https_url(cls, v):
-        if not isinstance(v, str) or not v.startswith("https://") or len(v) > 1000:
-            raise ValueError("Photo URLs must be https URLs")
-        return v
+    def _photo_url(cls, v):
+        return validate_photo_url(v)
+
+    def photo_entries(self) -> List[dict]:
+        """Photos as stored on the report, whichever field the client used."""
+        if self.photos:
+            return [p.model_dump(mode="json") for p in self.photos]
+        return [{"url": url} for url in self.photo_urls]
 
 
 class PastorsRemarksUpdate(BaseModel):
     pastors_remarks: Optional[str] = Field(None, max_length=5000)
+
+
+class ReportReview(BaseModel):
+    """A pastor's decision on a report."""
+    action: str = Field(..., pattern="^(approve|request_changes)$")
+    remark: Optional[str] = Field(None, max_length=2000)
+
+    @model_validator(mode="after")
+    def _remark_for_changes(self):
+        if self.action == "request_changes" and not (self.remark or "").strip():
+            raise ValueError("Say what needs to change in the remark")
+        return self
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# CELL MEMBERS & PROFILE
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class CellMemberCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=100)
+    phone: Optional[str] = Field(None, max_length=30)
+    joined_on: Optional[date] = None
+
+
+class CellMemberUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    phone: Optional[str] = Field(None, max_length=30)
+    joined_on: Optional[date] = None
+    is_active: Optional[bool] = None
+
+
+class ProfileUpdate(BaseModel):
+    name: Optional[str] = Field(None, min_length=1, max_length=100)
+    phone: Optional[str] = None
+    email: Optional[str] = Field(None, max_length=120, pattern=r"^$|^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    photo_url: Optional[str] = Field(None, max_length=1000)
+
+    @validator("phone")
+    def _phone(cls, v):
+        return validate_phone_number(v)
+
+    @validator("photo_url")
+    def _photo(cls, v):
+        return validate_photo_url(v) if v else v
 
 
 class CellReportResponse(BaseModel):
@@ -451,6 +583,7 @@ class CellReportResponse(BaseModel):
     submitted_at: Optional[datetime]
     submission_deadline: datetime
     message: str
+    edits_remaining: int = 0
 
     class Config:
         from_attributes = True

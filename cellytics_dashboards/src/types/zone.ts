@@ -132,7 +132,6 @@ export interface ZoneReport {
   new_members?: number;
   number_saved?: number;
   souls_won: number;
-  finance_oblation?: number;
   finance_offerings?: number;
   finance_tithes?: number;
   finance_thanksgiving?: number;
@@ -140,6 +139,8 @@ export interface ZoneReport {
   finance_partnership?: number;
   finance_first_fruits?: number;
   finance_total: number;
+  currency?: string;
+  review_status?: string;
 }
 
 export interface ReportsResponse {

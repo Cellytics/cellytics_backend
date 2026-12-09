@@ -18,8 +18,8 @@ from models import Cell, CellReport, Fellowship, SeniorCell, User, Zone
 from schemas import (
     CellCreate, CellResponse, CellUpdate,
     FellowshipCreate, FellowshipResponse, FellowshipUpdate,
-    IssuedLeader, PinIssuedResponse,
-    SeniorCellCreate, SeniorCellResponse, SeniorCellUpdate,
+    IssuedLeader, IssuedLogin, PinIssuedResponse,
+    SeniorCellCreate, SeniorCellResponse, SeniorCellUpdate, StructureCreate,
     UserCreate, UserCreateResponse, UserUpdate,
     ZoneCreate, ZoneResponse, ZoneUpdate,
 )
@@ -31,6 +31,7 @@ from utils.security import (
     ensure_zone_access,
     get_current_user,
     require_fellowship_pastor_or_above,
+    require_senior_cell_leader_or_above,
     require_system_admin,
     require_zonal_admin_or_above,
     scoped_cell_query,
@@ -589,8 +590,8 @@ async def create_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Create a cell, optionally with its leader. Fellowship pastor and above."""
-    require_fellowship_pastor_or_above(current_user)
+    """Create a cell, optionally with its leader. Senior cell leader and above."""
+    require_senior_cell_leader_or_above(current_user)
     senior_cell = await _get_or_404(session, SeniorCell, request.senior_cell_id, "Senior cell")
     await ensure_senior_cell_access(session, current_user, request.senior_cell_id)
     fellowship = await session.get(Fellowship, senior_cell.fellowship_id)
@@ -671,7 +672,7 @@ async def update_cell(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    require_fellowship_pastor_or_above(current_user)
+    require_senior_cell_leader_or_above(current_user)
     cell = await _get_or_404(session, Cell, cell_id, "Cell")
     await ensure_cell_access(session, current_user, cell_id)
 
@@ -699,8 +700,8 @@ async def delete_cell(
     current_user: User = Depends(get_current_user),
 ):
     """Delete a cell. A cell with reports is deactivated instead, so its report
-    history is kept. Fellowship pastor and above."""
-    require_fellowship_pastor_or_above(current_user)
+    history is kept. Senior cell leader and above."""
+    require_senior_cell_leader_or_above(current_user)
     cell = await _get_or_404(session, Cell, cell_id, "Cell")
     await ensure_cell_access(session, current_user, cell_id)
 
@@ -721,13 +722,118 @@ async def regenerate_cell_code(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    require_fellowship_pastor_or_above(current_user)
+    require_senior_cell_leader_or_above(current_user)
     cell = await _get_or_404(session, Cell, cell_id, "Cell")
     await ensure_cell_access(session, current_user, cell_id)
     await _set_new_code(session, cell)
     await session.commit()
     names = await _user_names(session, [cell.leader_id])
     return cell_out(cell, names.get(cell.leader_id))
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# ONE-STEP SETUP
+# ═══════════════════════════════════════════════════════════════════════════════
+
+@router.post("/admin/structure", response_model=list[IssuedLogin])
+async def create_structure(
+    request: StructureCreate,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Add senior cells and their cells to a fellowship in one step.
+
+    Leaders given a phone number get an account and a one-time PIN. Returns
+    every new unit's login details, for the admin to share. All or nothing:
+    if anything fails (e.g. a phone number already in use), nothing is saved.
+
+    Fellowship pastors and above can add senior cells. Senior cell leaders can
+    add cells to their own senior cell (give its `id`).
+    """
+    require_senior_cell_leader_or_above(current_user)
+    fellowship = await _get_or_404(session, Fellowship, request.fellowship_id, "Fellowship")
+    if current_user.role != "senior_cell_leader":
+        # Senior cell leaders are checked per senior cell below.
+        await ensure_fellowship_access(session, current_user, fellowship.id)
+
+    issued: list[IssuedLogin] = []
+    phones: set = set()
+
+    def check_phone(phone: Optional[str]) -> None:
+        if phone and phone in phones:
+            raise HTTPException(status_code=409, detail=f"Phone number {phone} is listed twice")
+        if phone:
+            phones.add(phone)
+
+    for item in request.senior_cells:
+        if item.id:
+            senior_cell = await _get_or_404(session, SeniorCell, item.id, "Senior cell")
+            if senior_cell.fellowship_id != fellowship.id:
+                raise HTTPException(status_code=422, detail=f"{senior_cell.name} is not in {fellowship.name}")
+            await ensure_senior_cell_access(session, current_user, senior_cell.id)
+        else:
+            require_fellowship_pastor_or_above(current_user)
+            check_phone(item.leader_phone)
+            senior_cell = SeniorCell(
+                name=item.name.strip(), fellowship_id=fellowship.id,
+                leader_name=_clean(item.leader_name),
+                login_code=await generate_login_code(session, SeniorCell),
+            )
+            session.add(senior_cell)
+            try:
+                await session.flush()
+            except IntegrityError:
+                await session.rollback()
+                raise HTTPException(status_code=409,
+                                    detail=f"{fellowship.name} already has a senior cell called {item.name}")
+            pin = None
+            if item.leader_phone:
+                leader, pin = await _create_leader(
+                    session, phone=item.leader_phone,
+                    name=_clean(item.leader_name) or f"Leader - {senior_cell.name}",
+                    role="senior_cell_leader", zone_id=fellowship.zone_id,
+                    fellowship_id=fellowship.id, senior_cell_id=senior_cell.id,
+                )
+                senior_cell.leader_id = leader.id
+            issued.append(IssuedLogin(
+                unit_type="senior_cell", unit_id=str(senior_cell.id), unit_name=senior_cell.name,
+                parent_name=fellowship.name, login_code=senior_cell.login_code,
+                leader_name=_clean(item.leader_name), leader_phone=item.leader_phone, initial_pin=pin,
+            ))
+
+        for c in item.cells:
+            check_phone(c.leader_phone)
+            cell = Cell(
+                name=c.name.strip(), senior_cell_id=senior_cell.id,
+                default_meeting_day=c.default_meeting_day, leader_name=_clean(c.leader_name),
+                is_active=True, login_code=await generate_login_code(session, Cell),
+            )
+            session.add(cell)
+            try:
+                await session.flush()
+            except IntegrityError:
+                await session.rollback()
+                raise HTTPException(status_code=409,
+                                    detail=f"{senior_cell.name} already has a cell called {c.name}")
+            pin = None
+            if c.leader_phone:
+                leader, pin = await _create_leader(
+                    session, phone=c.leader_phone,
+                    name=_clean(c.leader_name) or f"Leader - {cell.name}",
+                    role="cell_leader", zone_id=fellowship.zone_id, fellowship_id=fellowship.id,
+                    senior_cell_id=senior_cell.id, cell_id=cell.id,
+                )
+                cell.leader_id = leader.id
+            issued.append(IssuedLogin(
+                unit_type="cell", unit_id=str(cell.id), unit_name=cell.name,
+                parent_name=senior_cell.name, login_code=cell.login_code,
+                leader_name=_clean(c.leader_name), leader_phone=c.leader_phone, initial_pin=pin,
+            ))
+
+    await _commit(session, "Some of these names are already in use")
+    logger.info("Structure created in fellowship %s by %s: %s units",
+                fellowship.id, current_user.id, len(issued))
+    return issued
 
 
 # ═══════════════════════════════════════════════════════════════════════════════

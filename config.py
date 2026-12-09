@@ -53,6 +53,14 @@ class Settings(BaseSettings):
     appwrite_api_key: Optional[str] = None
     appwrite_bucket_id: Optional[str] = None
     max_upload_bytes: int = 8 * 1024 * 1024
+    # Public https address of this API, used in links to photos it stores.
+    # Optional: defaults to the address the request came in on.
+    public_api_url: Optional[str] = None
+
+    # ── Reminders ────────────────────────────────────────────────────────────
+    # Daily reminder (local time, 24h) to leaders whose report for the week
+    # is still missing, from Tuesday to Saturday. Set to -1 to turn off.
+    reminder_hour: int = 18
 
     # ── Push notifications (Firebase) ────────────────────────────────────────
     firebase_credentials_json: Optional[str] = None
@@ -60,6 +68,11 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> List[str]:
         return [o.strip().rstrip("/") for o in self.cors_origins.split(",") if o.strip()]
+
+    @property
+    def appwrite_configured(self) -> bool:
+        return all([self.appwrite_endpoint, self.appwrite_project_id,
+                    self.appwrite_api_key, self.appwrite_bucket_id])
 
     @property
     def is_production(self) -> bool:

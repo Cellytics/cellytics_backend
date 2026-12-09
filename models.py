@@ -2,7 +2,7 @@
 
 from sqlalchemy import (
     Column, String, Integer, Boolean, DateTime, Date, Time,
-    Numeric, Text, ForeignKey, CheckConstraint, UniqueConstraint, Index
+    Numeric, Text, ForeignKey, CheckConstraint, UniqueConstraint, Index, LargeBinary
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import declarative_base
@@ -143,6 +143,7 @@ class Cell(Base):
     senior_cell = relationship("SeniorCell", back_populates="cells")
     leader = relationship("User", foreign_keys=[leader_id], back_populates="cells_led")
     cell_reports = relationship("CellReport", back_populates="cell", cascade="all, delete-orphan")
+    members = relationship("CellMember", back_populates="cell", cascade="all, delete-orphan")
 
     def __repr__(self):
         return f"<Cell(name={self.name}, day={self.default_meeting_day})>"
@@ -169,6 +170,9 @@ class User(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow)
     last_login = Column(DateTime(timezone=True), nullable=True)
     login_code = Column(String(50), nullable=True, unique=True)
+    # Profile details the user can edit themselves
+    email = Column(String(120), nullable=True)
+    photo_url = Column(String(1000), nullable=True)
     # User preferences
     preferred_locale = Column(String(10), nullable=True)
     preferred_currency = Column(String(10), nullable=True)
@@ -249,8 +253,8 @@ class CellReport(Base):
     souls_won = Column(Integer, default=0)
     souls_on_tracker = Column(Integer, default=0)
 
-    # Finances
-    finance_oblation = Column(Numeric(12, 2), default=0)
+    # Finances. Amounts are in `currency` (ISO 4217), the submitter's currency.
+    currency = Column(String(3), nullable=False, default="XAF", server_default="XAF")
     finance_offerings = Column(Numeric(12, 2), default=0)
     finance_tithes = Column(Numeric(12, 2), default=0)
     finance_thanksgiving = Column(Numeric(12, 2), default=0)
@@ -272,6 +276,20 @@ class CellReport(Base):
     pastors_remarks = Column(Text, nullable=True)
     other_info = Column(Text, nullable=True)
     photo_urls = Column(JSONB, default=[], nullable=False)
+    # One entry per photo: {"url", "taken_at", "source": "camera" | "gallery"}
+    photos = Column(JSONB, default=[], nullable=False)
+
+    # Offline submissions carry a client-generated id, so a retried upload of
+    # the same report is recognised instead of rejected or duplicated.
+    client_id = Column(String(64), nullable=True, unique=True)
+    # Leaders may correct a submitted report a limited number of times.
+    edit_count = Column(Integer, nullable=False, default=0, server_default="0")
+
+    # Review by the pastor (or senior cell leader)
+    review_status = Column(String(20), nullable=False, default="pending", server_default="pending")
+    review_remark = Column(Text, nullable=True)
+    reviewed_by_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at = Column(DateTime(timezone=True), nullable=True)
 
     # Audit
     created_at = Column(DateTime(timezone=True), default=utcnow)
@@ -280,10 +298,14 @@ class CellReport(Base):
     __table_args__ = (
         UniqueConstraint('cell_id', 'week_start_date', name='uq_cell_week'),
         CheckConstraint("status IN ('draft','submitted','late','overdue')", name='check_status'),
+        CheckConstraint(
+            "review_status IN ('pending','approved','changes_requested')", name='check_review_status'
+        ),
     )
 
     cell = relationship("Cell", back_populates="cell_reports")
     submitter = relationship("User", foreign_keys=[submitted_by_id], back_populates="submitted_reports")
+    reviewer = relationship("User", foreign_keys=[reviewed_by_id])
 
     def __repr__(self):
         return f"<CellReport(cell={self.cell_id}, week={self.week_start_date}, status={self.status})>"
@@ -320,6 +342,8 @@ class Notification(Base):
     user_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     message = Column(Text, nullable=False)
     type = Column(String(50), nullable=False)
+    # Extra context for the app, e.g. {"report_id": ...} for review messages
+    data = Column(JSONB, nullable=True)
     fcm_token = Column(String(255), nullable=True)
     fcm_message_id = Column(String(255), nullable=True)
     is_read = Column(Boolean, default=False)
@@ -329,7 +353,8 @@ class Notification(Base):
 
     __table_args__ = (
         CheckConstraint(
-            "type IN ('submission_reminder','overdue_alert','manual_nudge','meeting_reminder','late_alert')",
+            "type IN ('submission_reminder','overdue_alert','manual_nudge','meeting_reminder',"
+            "'late_alert','report_review','report_approved')",
             name='check_notification_type'
         ),
         Index("ix_notifications_user_id_created_at", "user_id", "created_at"),
@@ -352,3 +377,48 @@ class Notification(Base):
 
 
 
+
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# TABLE 10: CELL_MEMBERS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class CellMember(Base):
+    """A person who belongs to a cell. Managed by the cell's leader."""
+
+    __tablename__ = "cell_members"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    cell_id = Column(UUID(as_uuid=True), ForeignKey("cells.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(100), nullable=False)
+    phone = Column(String(30), nullable=True)
+    joined_on = Column(Date, nullable=True)
+    is_active = Column(Boolean, nullable=False, default=True, server_default="true")
+    created_at = Column(DateTime(timezone=True), default=utcnow)
+
+    cell = relationship("Cell", back_populates="members")
+
+    def __repr__(self):
+        return f"<CellMember(name={self.name})>"
+
+
+# ═══════════════════════════════════════════════════════════════════════════════
+# TABLE 11: STORED_PHOTOS
+# ═══════════════════════════════════════════════════════════════════════════════
+
+class StoredPhoto(Base):
+    """An uploaded image kept in the database.
+
+    Used when no external object storage is configured. Images are resized on
+    the device before upload, so each row is typically 100-300 KB.
+    """
+
+    __tablename__ = "stored_photos"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    content_type = Column(String(30), nullable=False)
+    data = Column(LargeBinary, nullable=False)
+    size_bytes = Column(Integer, nullable=False)
+    created_at = Column(DateTime(timezone=True), default=utcnow)

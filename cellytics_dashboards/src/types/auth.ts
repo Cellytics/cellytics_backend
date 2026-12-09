@@ -24,6 +24,10 @@ export interface User {
   fellowship_name?: string | null;
   senior_cell_name?: string | null;
   cell_name?: string | null;
+  email?: string | null;
+  photo_url?: string | null;
+  preferred_locale?: string | null;
+  preferred_currency?: string | null;
   is_active: boolean;
   must_change_pin?: boolean;
   last_login?: string | null;
@@ -47,6 +51,7 @@ export interface AuthContextType {
   mustChangePin: boolean;
   login: (code: string, pin: string) => Promise<User>;
   changePin: (currentPin: string, newPin: string) => Promise<User>;
+  updateUser: (user: User) => void;
   logout: () => void;
   error: string | null;
 }
