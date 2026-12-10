@@ -63,12 +63,39 @@ async def test_overview_counts_real_reports(client, org):
     assert len(data["trend"]) == 12
     assert data["breakdown"][0]["name"] == "Fellowship A"
     assert data["review"]["pending"] == 1
+    top = data["top_of_week"]
+    assert top["name"] == "Fellowship A" and top["is_this_week"] and top["souls_won"] == 2
 
     sc = (await client.get(f"/api/dashboards/overview/senior-cell/{org.senior_cell_a.id}?period=month",
                            headers=await auth_headers(client, "SA"))).json()
     assert [g["name"] for g in sc["breakdown"]] == ["Cell A1", "Cell A2"]
     assert sc["breakdown"][0]["reports"] == 1
+    assert sc["top_of_week"]["name"] == "Cell A1"
 
     other = await client.get(f"/api/dashboards/overview/zone/{org.zone_a.id}",
                              headers=await auth_headers(client, "ZB"))
     assert other.status_code == 403
+
+
+async def test_top_of_week_falls_back_to_last_week_and_ranks(client, org):
+    from datetime import timedelta
+
+    from utils.helpers import local_today, week_start_for
+
+    last_monday = week_start_for(local_today()) - timedelta(weeks=1)
+    for code, cell, souls in (("CA1", org.cell_a, 1), ("SA", org.cell2_a, 4)):
+        r = await client.post("/api/reports/submit", headers=await auth_headers(client, code),
+                              json=report_payload(cell.id, last_monday.isoformat(), souls_won=souls))
+        assert r.status_code == 200, r.text
+
+    data = (await client.get(f"/api/dashboards/overview/senior-cell/{org.senior_cell_a.id}",
+                             headers=await auth_headers(client, "SA"))).json()
+    top = data["top_of_week"]
+    assert top["name"] == "Cell A2" and not top["is_this_week"]
+    assert top["week_start"] == last_monday.isoformat()
+
+
+async def test_top_of_week_is_empty_without_reports(client, org):
+    data = (await client.get(f"/api/dashboards/overview/zone/{org.zone_a.id}",
+                             headers=await auth_headers(client, "ZA"))).json()
+    assert data["top_of_week"] is None

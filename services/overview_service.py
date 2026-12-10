@@ -164,6 +164,8 @@ async def build_overview(
         })
     breakdown.sort(key=lambda g: (g["name"] or "").lower())
 
+    top = _top_of_week(reports, cells, groups, group_of, this_week)
+
     # ── Review queue (all time, so nothing is forgotten) ─────────────────────
     review = Counter()
     if cell_ids:
@@ -189,11 +191,67 @@ async def build_overview(
         "this_week": submission,
         "trend": trend,
         "breakdown": breakdown,
+        "top_of_week": top,
         "review": {
             "pending": review.get("pending", 0),
             "approved": review.get("approved", 0),
             "changes_requested": review.get("changes_requested", 0),
         },
+    }
+
+
+def _top_of_week(
+    reports: List[CellReport],
+    cells: List[Cell],
+    groups: Dict[UUID, dict],
+    group_of: Dict[UUID, UUID],
+    this_week: date,
+) -> Optional[dict]:
+    """The group that did best in the latest week with reports in.
+
+    This week once any report is in, otherwise last week, so Monday's
+    dashboard still celebrates someone. Ranked by share of cells reporting,
+    then souls won, then attendance, then first timers.
+    """
+    week = this_week
+    week_reports = [r for r in reports if r.week_start_date == week]
+    if not week_reports:
+        week = this_week - timedelta(weeks=1)
+        week_reports = [r for r in reports if r.week_start_date == week]
+    if not week_reports:
+        return None
+
+    cells_per_group = Counter(group_of.get(c.id) for c in cells)
+    per_group = defaultdict(list)
+    for r in week_reports:
+        per_group[group_of.get(r.cell_id)].append(r)
+
+    ranked = []
+    for group_id, g_reports in per_group.items():
+        if group_id not in groups:
+            continue
+        t = _totals(g_reports)
+        rate = _rate(len(g_reports), cells_per_group.get(group_id, 0) or len(g_reports))
+        ranked.append(((rate, t["souls_won"], t["attendance"], t["first_timers"]), group_id, t, rate))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda x: x[0], reverse=True)
+    _, group_id, t, rate = ranked[0]
+    info = groups[group_id]
+    return {
+        "id": str(group_id),
+        "name": info.get("name"),
+        "leader_name": info.get("leader_name"),
+        "week_start": week.isoformat(),
+        "is_this_week": week == this_week,
+        "cells": cells_per_group.get(group_id, 0),
+        "reports": t["reports"],
+        "submission_rate": min(rate, 100.0),
+        "attendance": t["attendance"],
+        "first_timers": t["first_timers"],
+        "souls_won": t["souls_won"],
+        "giving": t["giving"],
+        "currency": t["currency"],
     }
 
 

@@ -11,7 +11,7 @@ import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { apiClient, getErrorMessage } from '@/lib/api';
 import { formatDate, formatMoney, formatNumber, formatWeek } from '@/utils/format';
-import type { BreakdownRow, Overview as OverviewData, OverviewScope, Period, TrendWeek } from '@/types/report';
+import type { BreakdownRow, Overview as OverviewData, OverviewScope, Period, TopOfWeek, TrendWeek } from '@/types/report';
 
 const PERIODS: { value: Period; label: string }[] = [
   { value: 'week', label: 'This week' },
@@ -197,6 +197,56 @@ function roundedTop(x: number, y: number, w: number, h: number, r: number) {
   return `M${x},${y + h} V${y + rr} Q${x},${y} ${x + rr},${y} H${x + w - rr} Q${x + w},${y} ${x + w},${y + rr} V${y + h} Z`;
 }
 
+/** Which unit the banner celebrates at each level. */
+const TOP_LABEL: Record<OverviewScope, string> = {
+  zone: 'Top fellowship',
+  fellowship: 'Top senior cell',
+  'senior-cell': 'Top cell',
+};
+
+function TopBanner({ top, scope, href }: { top: TopOfWeek; scope: OverviewScope; href?: string | null }) {
+  const initials = (top.name || '?')
+    .split(/\s+/)
+    .filter(Boolean)
+    .slice(0, 2)
+    .map((w) => w[0]!.toUpperCase())
+    .join('');
+  const facts = [
+    scope === 'senior-cell' ? null : `${top.submission_rate}% of cells reported`,
+    `${formatNumber(top.attendance)} attendance`,
+    `${formatNumber(top.souls_won)} soul${top.souls_won === 1 ? '' : 's'} won`,
+    top.first_timers ? `${formatNumber(top.first_timers)} first timer${top.first_timers === 1 ? '' : 's'}` : null,
+  ].filter(Boolean);
+
+  const body = (
+    <>
+      <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full border-2 border-gold bg-white text-base font-semibold text-navy">
+        {initials}
+      </div>
+      <div className="min-w-0 flex-1">
+        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-gold">
+          {TOP_LABEL[scope]} of {top.is_this_week ? 'the week' : 'last week'}
+        </p>
+        <p className="mt-0.5 truncate text-lg font-semibold">{top.name}</p>
+        <p className="text-sm text-white/75">
+          {top.leader_name && <span className="text-white/90">{top.leader_name} · </span>}
+          {facts.join(' · ')}
+        </p>
+      </div>
+      <p className="hidden shrink-0 text-xs text-white/60 sm:block">Week of {formatWeek(top.week_start)}</p>
+    </>
+  );
+
+  const cls = 'flex items-center gap-4 rounded-lg bg-navy px-5 py-4 text-white';
+  return href ? (
+    <Link href={href} className={`${cls} hover:bg-navy/95`}>
+      {body}
+    </Link>
+  ) : (
+    <section className={cls}>{body}</section>
+  );
+}
+
 function ThisWeek({ data }: { data: OverviewData }) {
   const { on_time, late, missing, missing_cells, week_start } = data.this_week;
   const total = on_time + late + missing;
@@ -361,6 +411,17 @@ export function Overview({
               </span>
               <span aria-hidden>→</span>
             </Link>
+          )}
+
+          {data.top_of_week && (
+            <TopBanner
+              top={data.top_of_week}
+              scope={scope}
+              href={(() => {
+                const row = data.breakdown.find((r) => r.id === data.top_of_week?.id);
+                return row && hrefFor ? hrefFor(row) : null;
+              })()}
+            />
           )}
 
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
