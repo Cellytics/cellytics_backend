@@ -168,6 +168,11 @@ class ZoneUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     location: Optional[str] = Field(None, max_length=200)
     description: Optional[str] = Field(None, max_length=500)
+    login_code: Optional[str] = Field(None, description="Custom login code (system admin)")
+
+    @validator("login_code")
+    def _code(cls, v):
+        return validate_login_code(v)
 
 
 class ZoneResponse(BaseModel):
@@ -197,6 +202,12 @@ class FellowshipCreate(LeaderFields):
 class FellowshipUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     location: Optional[str] = Field(None, max_length=200)
+    zone_id: Optional[UUID] = Field(None, description="Move to another zone (system admin)")
+    login_code: Optional[str] = Field(None, description="Custom login code (system admin)")
+
+    @validator("login_code")
+    def _code(cls, v):
+        return validate_login_code(v)
 
 
 class FellowshipResponse(BaseModel):
@@ -222,6 +233,12 @@ class SeniorCellCreate(LeaderFields):
 class SeniorCellUpdate(BaseModel):
     name: Optional[str] = Field(None, min_length=1, max_length=100)
     leader_name: Optional[str] = Field(None, max_length=100)
+    fellowship_id: Optional[UUID] = Field(None, description="Move to another fellowship (system admin)")
+    login_code: Optional[str] = Field(None, description="Custom login code (system admin)")
+
+    @validator("login_code")
+    def _code(cls, v):
+        return validate_login_code(v)
 
 
 class SeniorCellResponse(BaseModel):
@@ -320,9 +337,15 @@ class CellUpdate(BaseModel):
     meeting_time: Optional[str] = None
     leader_name: Optional[str] = Field(None, max_length=100)
     is_active: Optional[bool] = None
+    senior_cell_id: Optional[UUID] = Field(None, description="Move to another senior cell (system admin)")
+    login_code: Optional[str] = Field(None, description="Custom login code (system admin)")
 
     _day = validator("default_meeting_day", allow_reuse=True)(_validate_meeting_day)
     _time = validator("meeting_time", allow_reuse=True)(_validate_meeting_time)
+
+    @validator("login_code")
+    def _code(cls, v):
+        return validate_login_code(v)
 
 
 class CellResponse(BaseModel):
@@ -388,9 +411,24 @@ class UserUpdate(BaseModel):
     phone: Optional[str] = None
     is_active: Optional[bool] = None
 
+    # Moving someone: a new role and/or the unit that role needs.
+    role: Optional[UserRole] = None
+    zone_id: Optional[UUID] = None
+    fellowship_id: Optional[UUID] = None
+    senior_cell_id: Optional[UUID] = None
+    cell_id: Optional[UUID] = None
+
+    # A personal login code (system admin). Null clears it, so the person
+    # signs in with their unit's code again.
+    login_code: Optional[str] = None
+
     @validator("phone")
     def _phone(cls, v):
         return validate_phone_number(v)
+
+    @validator("login_code")
+    def _code(cls, v):
+        return validate_login_code(v)
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -647,15 +685,32 @@ class ZoneDashboard(BaseModel):
     total_finances: float
 
 
-
-
-
-
-
-
-
-
-
-
-
-
+class ReportAdminUpdate(BaseModel):
+    """A system admin's correction of any report. Only the fields sent change;
+    the leader's edit limits do not apply."""
+    meeting_date: Optional[date] = None
+    meeting_type: Optional[str] = Field(None, max_length=50)
+    meeting_duration: Optional[int] = Field(None, ge=0, le=1440)
+    first_timers: Optional[int] = Field(None, ge=0, le=100_000)
+    number_saved: Optional[int] = Field(None, ge=0, le=100_000)
+    filled_holy_ghost: Optional[int] = Field(None, ge=0, le=100_000)
+    total_attendance: Optional[int] = Field(None, ge=0, le=100_000)
+    new_members: Optional[int] = Field(None, ge=0, le=100_000)
+    souls_retained: Optional[int] = Field(None, ge=0, le=100_000)
+    souls_won: Optional[int] = Field(None, ge=0, le=100_000)
+    souls_on_tracker: Optional[int] = Field(None, ge=0, le=100_000)
+    currency: Optional[str] = Field(None, pattern=r"^[A-Z]{3}$")
+    finance_offerings: Optional[Decimal] = Field(None, ge=0, le=Decimal("9999999999"))
+    finance_tithes: Optional[Decimal] = Field(None, ge=0, le=Decimal("9999999999"))
+    finance_thanksgiving: Optional[Decimal] = Field(None, ge=0, le=Decimal("9999999999"))
+    finance_seed: Optional[Decimal] = Field(None, ge=0, le=Decimal("9999999999"))
+    finance_partnership: Optional[Decimal] = Field(None, ge=0, le=Decimal("9999999999"))
+    finance_first_fruits: Optional[Decimal] = Field(None, ge=0, le=Decimal("9999999999"))
+    finance_collected_by: Optional[str] = Field(None, max_length=100)
+    testimonies: Optional[str] = Field(None, max_length=5000)
+    monthly_plans: Optional[str] = Field(None, max_length=5000)
+    challenges: Optional[str] = Field(None, max_length=5000)
+    other_info: Optional[str] = Field(None, max_length=5000)
+    pastors_remarks: Optional[str] = Field(None, max_length=5000)
+    status: Optional[str] = Field(None, pattern=r"^(submitted|late)$")
+    review_status: Optional[str] = Field(None, pattern=r"^(pending|approved|changes_requested)$")

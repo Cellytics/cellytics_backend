@@ -2,6 +2,7 @@ import csv
 import io
 import logging
 from datetime import date, timedelta
+from decimal import Decimal
 from typing import Optional
 from uuid import UUID
 
@@ -14,7 +15,7 @@ from sqlalchemy.orm import aliased
 
 from database import get_session
 from models import Cell, CellReport, Fellowship, SeniorCell, User, Zone
-from schemas import CellReportResponse, CellReportSubmit, PastorsRemarksUpdate, ReportReview
+from schemas import CellReportResponse, CellReportSubmit, PastorsRemarksUpdate, ReportAdminUpdate, ReportReview
 from services.notification_service import notify_user
 from services.report_pdf import render_report_pdf
 from services.report_service import (
@@ -32,6 +33,7 @@ from utils.security import (
     get_current_user,
     report_scope_filter,
     require_roles,
+    require_system_admin,
 )
 
 logger = logging.getLogger(__name__)
@@ -365,6 +367,74 @@ async def review_report(
 
     row = await _load_report_row(session, report_id)
     return {**serialize_report_detail(*row), "leader_notified": leader is not None, "pushed": pushed}
+
+
+@router.patch("/reports/{report_id}")
+async def correct_report(
+    report_id: UUID,
+    body: ReportAdminUpdate,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Correct any field of any report. System admin only.
+
+    The leader's limits (two edits, until Saturday, not after approval) do not
+    apply, and the correction does not use up the leader's edits. The meeting
+    date must stay in the report's week, which is what the report belongs to.
+    """
+    require_system_admin(current_user)
+    r = await session.get(CellReport, report_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("meeting_date"):
+        meeting_date = changes.pop("meeting_date")
+        week_start, _, _ = calculate_week_boundaries(meeting_date)
+        if week_start != r.week_start_date:
+            raise HTTPException(status_code=409, detail="The meeting date must stay in the same week as the report.")
+        r.meeting_date = meeting_date
+        r.actual_meeting_day = meeting_date.strftime("%A").lower()
+    changes.pop("meeting_date", None)
+
+    review = changes.pop("review_status", None)
+    text_fields = {"meeting_type", "finance_collected_by", "testimonies", "monthly_plans",
+                   "challenges", "other_info", "pastors_remarks"}
+    for name, value in changes.items():
+        if name in text_fields:
+            setattr(r, name, (value or "").strip() or None)
+        elif value is not None:
+            setattr(r, name, value)
+    r.finance_total = sum((Decimal(str(getattr(r, f) or 0)) for f in FINANCE_FIELDS), Decimal("0"))
+
+    if review and review != r.review_status:
+        r.review_status = review
+        if review == "pending":
+            r.reviewed_by_id, r.reviewed_at = None, None
+        else:
+            r.reviewed_by_id, r.reviewed_at = current_user.id, utcnow()
+
+    await session.commit()
+    logger.info("Report corrected by system admin: report_id=%s fields=%s", r.id, sorted(body.model_fields_set))
+    return serialize_report_detail(*await _load_report_row(session, report_id))
+
+
+@router.delete("/reports/{report_id}")
+async def delete_report(
+    report_id: UUID,
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Delete a report for good, e.g. a duplicate or a test. System admin only."""
+    require_system_admin(current_user)
+    r = await session.get(CellReport, report_id)
+    if not r:
+        raise HTTPException(status_code=404, detail="Report not found")
+    await session.delete(r)
+    await session.commit()
+    logger.info("Report deleted by system admin: report_id=%s cell_id=%s week=%s",
+                report_id, r.cell_id, r.week_start_date)
+    return {"message": "Report deleted"}
 
 
 @router.patch("/reports/{report_id}/pastors-remarks")
