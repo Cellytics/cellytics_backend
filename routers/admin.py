@@ -8,7 +8,7 @@ from typing import Iterable, Optional, Tuple
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import exists, func, select
+from sqlalchemy import exists, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -92,6 +92,34 @@ async def _set_new_code(session: AsyncSession, unit) -> str:
     unit.login_code = await generate_login_code(session, type(unit))
     await _detach_user_codes(session, old)
     return unit.login_code
+
+
+async def _set_chosen_code(session: AsyncSession, owner, code: Optional[str]) -> None:
+    """Give a unit or a user a login code chosen by the system admin.
+
+    None clears a user's personal code (they then sign in with their unit's
+    code); a unit must always keep one.
+    """
+    if code is None:
+        if not isinstance(owner, User):
+            raise HTTPException(status_code=422, detail="A unit must keep a login code")
+        owner.login_code = None
+        return
+    if (owner.login_code or "").upper() == code:
+        return
+    if await code_in_use(session, code):
+        raise HTTPException(status_code=409, detail=f"The code {code} is already in use")
+    old = owner.login_code
+    owner.login_code = code
+    if not isinstance(owner, User):
+        await _detach_user_codes(session, old)
+
+
+async def _is_unit_code(session: AsyncSession, code: str) -> bool:
+    for model in (Zone, Fellowship, SeniorCell, Cell):
+        if await session.scalar(select(exists().where(func.upper(model.login_code) == code.upper()))):
+            return True
+    return False
 
 
 # ═══════════════════════════════════════════════════════════════════════════════
@@ -267,6 +295,8 @@ async def update_zone(
         zone.location = _clean(changes["location"])
     if "description" in changes:
         zone.description = _clean(changes["description"])
+    if "login_code" in changes:
+        await _set_chosen_code(session, zone, changes["login_code"])
     await _commit(session, "A zone with this name already exists")
     await session.refresh(zone)
     return zone_out(zone)
@@ -394,6 +424,16 @@ async def update_fellowship(
         fellowship.name = changes["name"].strip()
     if "location" in changes:
         fellowship.location = _clean(changes["location"])
+    if changes.get("zone_id") and changes["zone_id"] != fellowship.zone_id:
+        require_system_admin(current_user)
+        await _get_or_404(session, Zone, changes["zone_id"], "Zone")
+        fellowship.zone_id = changes["zone_id"]
+        # Everyone placed in this fellowship moves with it.
+        await session.execute(update(User).where(User.fellowship_id == fellowship.id)
+                              .values(zone_id=fellowship.zone_id))
+    if "login_code" in changes:
+        require_system_admin(current_user)
+        await _set_chosen_code(session, fellowship, changes["login_code"])
     await _commit(session, "A fellowship with this name already exists in this zone")
     await session.refresh(fellowship)
     names = await _user_names(session, [fellowship.pastor_id])
@@ -533,6 +573,15 @@ async def update_senior_cell(
         senior_cell.name = changes["name"].strip()
     if "leader_name" in changes:
         senior_cell.leader_name = _clean(changes["leader_name"])
+    if changes.get("fellowship_id") and changes["fellowship_id"] != senior_cell.fellowship_id:
+        require_system_admin(current_user)
+        target = await _get_or_404(session, Fellowship, changes["fellowship_id"], "Fellowship")
+        senior_cell.fellowship_id = target.id
+        await session.execute(update(User).where(User.senior_cell_id == senior_cell.id)
+                              .values(fellowship_id=target.id, zone_id=target.zone_id))
+    if "login_code" in changes:
+        require_system_admin(current_user)
+        await _set_chosen_code(session, senior_cell, changes["login_code"])
     await _commit(session, "A senior cell with this name already exists in this fellowship")
     await session.refresh(senior_cell)
     names = await _user_names(session, [senior_cell.leader_id])
@@ -688,6 +737,17 @@ async def update_cell(
         cell.leader_name = _clean(changes["leader_name"])
     if changes.get("is_active") is not None:
         cell.is_active = changes["is_active"]
+    if changes.get("senior_cell_id") and changes["senior_cell_id"] != cell.senior_cell_id:
+        require_system_admin(current_user)
+        target = await _get_or_404(session, SeniorCell, changes["senior_cell_id"], "Senior cell")
+        fellowship = await session.get(Fellowship, target.fellowship_id)
+        cell.senior_cell_id = target.id
+        await session.execute(update(User).where(User.cell_id == cell.id).values(
+            senior_cell_id=target.id, fellowship_id=target.fellowship_id,
+            zone_id=fellowship.zone_id if fellowship else None))
+    if "login_code" in changes:
+        require_system_admin(current_user)
+        await _set_chosen_code(session, cell, changes["login_code"])
     await _commit(session, "A cell with this name already exists in this senior cell")
     await session.refresh(cell)
     names = await _user_names(session, [cell.leader_id])
@@ -914,22 +974,38 @@ def user_out(u: User, code: Optional[str] = None) -> dict:
 
 async def _resolve_placement(session: AsyncSession, request: UserCreate) -> dict:
     """Derive the full unit chain for a new user from the unit their role needs."""
-    role = request.role.value
-    placement = {"zone_id": None, "fellowship_id": None, "senior_cell_id": None, "cell_id": None}
+    return await _placement_for(session, request.role.value, request.zone_id, request.fellowship_id,
+                                request.senior_cell_id, request.cell_id)
 
+
+UNIT_FOR_ROLE = {
+    "zonal_admin": "zone_id", "zonal_pastor": "zone_id", "fellowship_pastor": "fellowship_id",
+    "senior_cell_leader": "senior_cell_id", "cell_leader": "cell_id",
+}
+
+
+async def _placement_for(session: AsyncSession, role: str, zone_id=None, fellowship_id=None,
+                         senior_cell_id=None, cell_id=None) -> dict:
+    given = {"zone_id": zone_id, "fellowship_id": fellowship_id,
+             "senior_cell_id": senior_cell_id, "cell_id": cell_id}
+    needed = UNIT_FOR_ROLE.get(role)
+    if needed and not given[needed]:
+        raise HTTPException(status_code=422, detail=f"Choose the {needed[:-3].replace('_', ' ')} for this role")
+
+    placement = {"zone_id": None, "fellowship_id": None, "senior_cell_id": None, "cell_id": None}
     if role in {"zonal_admin", "zonal_pastor"}:
-        await _get_or_404(session, Zone, request.zone_id, "Zone")
-        placement["zone_id"] = request.zone_id
+        await _get_or_404(session, Zone, zone_id, "Zone")
+        placement["zone_id"] = zone_id
     elif role == "fellowship_pastor":
-        f = await _get_or_404(session, Fellowship, request.fellowship_id, "Fellowship")
+        f = await _get_or_404(session, Fellowship, fellowship_id, "Fellowship")
         placement.update(zone_id=f.zone_id, fellowship_id=f.id)
     elif role == "senior_cell_leader":
-        sc = await _get_or_404(session, SeniorCell, request.senior_cell_id, "Senior cell")
+        sc = await _get_or_404(session, SeniorCell, senior_cell_id, "Senior cell")
         f = await session.get(Fellowship, sc.fellowship_id)
         placement.update(zone_id=f.zone_id if f else None, fellowship_id=sc.fellowship_id,
                          senior_cell_id=sc.id)
     elif role == "cell_leader":
-        c = await _get_or_404(session, Cell, request.cell_id, "Cell")
+        c = await _get_or_404(session, Cell, cell_id, "Cell")
         sc = await session.get(SeniorCell, c.senior_cell_id)
         f = await session.get(Fellowship, sc.fellowship_id) if sc else None
         placement.update(zone_id=f.zone_id if f else None,
@@ -1044,7 +1120,8 @@ async def update_user(
     session: AsyncSession = Depends(get_session),
     current_user: User = Depends(get_current_user),
 ):
-    """Edit name/phone, or (de)activate a user."""
+    """Edit name/phone, (de)activate, move to another role or unit, or (system
+    admin) set a personal login code."""
     user = await _get_or_404(session, User, user_id, "User")
     _ensure_can_manage_user(current_user, user)
 
@@ -1055,6 +1132,30 @@ async def update_user(
         if await _phone_taken(session, changes["phone"], exclude_id=user.id):
             raise HTTPException(status_code=409, detail="Phone number already registered")
         user.phone = changes["phone"]
+    moving = {"role", "zone_id", "fellowship_id", "senior_cell_id", "cell_id"} & changes.keys()
+    if moving:
+        role = changes["role"].value if changes.get("role") else user.role
+        if "system_admin" in (role, user.role):
+            raise HTTPException(status_code=400, detail="The super admin account cannot be moved")
+        placement = await _placement_for(session, role, *(changes.get(k) or (getattr(user, k) if role == user.role else None)
+                                                          for k in ("zone_id", "fellowship_id", "senior_cell_id", "cell_id")))
+        if not can_manage(current_user, role, placement["zone_id"], placement["fellowship_id"],
+                          placement["senior_cell_id"]):
+            raise HTTPException(status_code=403, detail="You cannot move this user there")
+        if role != user.role or any(getattr(user, k) != v for k, v in placement.items()):
+            await _unlink_as_unit_leader(session, user)
+            user.role = role
+            for k, v in placement.items():
+                setattr(user, k, v)
+            # A code copied from the old unit would sign them into the wrong place.
+            if user.login_code and await _is_unit_code(session, user.login_code):
+                user.login_code = None
+            if user.is_active:
+                await _link_as_unit_leader(session, user)
+            user.token_version = (user.token_version or 0) + 1  # their session carried the old role
+    if "login_code" in changes:
+        require_system_admin(current_user)
+        await _set_chosen_code(session, user, changes["login_code"])
     if changes.get("is_active") is not None and changes["is_active"] != user.is_active:
         if user.id == current_user.id:
             raise HTTPException(status_code=400, detail="You cannot deactivate yourself")
@@ -1115,6 +1216,64 @@ async def system_overview(
     across every zone. Super admin only."""
     require_system_admin(current_user)
     return await build_system_overview(session)
+
+
+@router.get("/admin/tree")
+async def structure_tree(
+    session: AsyncSession = Depends(get_session),
+    current_user: User = Depends(get_current_user),
+):
+    """Every zone, fellowship, senior cell and cell in one nested list, with
+    login codes and who leads each. System admin only."""
+    require_system_admin(current_user)
+    zones = (await session.execute(select(Zone).order_by(Zone.name))).scalars().all()
+    fellowships = (await session.execute(select(Fellowship).order_by(Fellowship.name))).scalars().all()
+    seniors = (await session.execute(select(SeniorCell).order_by(SeniorCell.name))).scalars().all()
+    cells = (await session.execute(select(Cell).order_by(Cell.name))).scalars().all()
+    users = (await session.execute(select(User).where(User.is_active.is_not(False)))).scalars().all()
+
+    by_id = {u.id: u for u in users}
+    led = {}  # (role, unit id) -> leader names
+    for u in users:
+        attr = UNIT_FOR_ROLE.get(u.role)
+        if attr and getattr(u, attr):
+            led.setdefault((u.role, getattr(u, attr)), []).append(u.name)
+
+    def leaders(role, unit_id, linked_id=None, fallback=None):
+        names = list(led.get((role, unit_id), []))
+        linked = by_id.get(linked_id)
+        if linked and linked.name not in names:
+            names.insert(0, linked.name)
+        return names or ([fallback] if fallback else [])
+
+    cells_by_sc, sc_by_f, f_by_z = {}, {}, {}
+    for c in cells:
+        cells_by_sc.setdefault(c.senior_cell_id, []).append({
+            "id": str(c.id), "name": c.name, "login_code": c.login_code,
+            "default_meeting_day": c.default_meeting_day,
+            "meeting_time": c.meeting_time.strftime("%H:%M") if c.meeting_time else None,
+            "is_active": c.is_active is not False,
+            "leaders": leaders("cell_leader", c.id, c.leader_id, c.leader_name),
+        })
+    for sc in seniors:
+        sc_by_f.setdefault(sc.fellowship_id, []).append({
+            "id": str(sc.id), "name": sc.name, "login_code": sc.login_code,
+            "leaders": leaders("senior_cell_leader", sc.id, sc.leader_id, sc.leader_name),
+            "cells": cells_by_sc.get(sc.id, []),
+        })
+    for f in fellowships:
+        f_by_z.setdefault(f.zone_id, []).append({
+            "id": str(f.id), "name": f.name, "location": f.location, "login_code": f.login_code,
+            "leaders": leaders("fellowship_pastor", f.id, f.pastor_id),
+            "senior_cells": sc_by_f.get(f.id, []),
+        })
+    return [{
+        "id": str(z.id), "name": z.name, "location": z.location, "description": z.description,
+        "login_code": z.login_code,
+        "admins": leaders("zonal_admin", z.id, z.zonal_admin_id),
+        "pastors": leaders("zonal_pastor", z.id, z.zonal_pastor_id),
+        "fellowships": f_by_z.get(z.id, []),
+    } for z in zones]
 
 
 @router.post("/admin/users/{user_id}/reset-pin", response_model=PinIssuedResponse)

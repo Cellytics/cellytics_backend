@@ -5,10 +5,12 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Button } from '@/components/Button';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { LoadingSpinner } from '@/components/LoadingSpinner';
 import { SuccessAlert } from '@/components/SuccessAlert';
+import { ReportEditor } from '@/components/admin/ReportEditor';
 import { useAuth } from '@/context/AuthContext';
 import { apiClient, downloadFile, getErrorMessage, mediaUrl } from '@/lib/api';
 import { formatDate, formatMoney, formatNumber } from '@/utils/format';
@@ -142,6 +144,8 @@ export function ReportView({ reportId }: { reportId: string }) {
   const [error, setError] = useState<string | null>(null);
   const [success, setSuccess] = useState<string | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [correcting, setCorrecting] = useState(false);
+  const router = useRouter();
 
   const load = useCallback(async () => {
     try {
@@ -173,6 +177,17 @@ export function ReportView({ reportId }: { reportId: string }) {
 
   const money = (v: number | undefined) => formatMoney(v, report.currency);
   const canReview = !!user && REVIEWERS.includes(user.role);
+  const isSystemAdmin = user?.role === 'system_admin';
+
+  const deleteReport = async () => {
+    if (!window.confirm(`Delete this report from ${report.cell_name} for good? This cannot be undone.`)) return;
+    try {
+      await apiClient.delete(`/api/reports/${report.id}`);
+      router.replace('/dashboard/reports');
+    } catch (err) {
+      setError(getErrorMessage(err));
+    }
+  };
 
   return (
     <div className="space-y-5">
@@ -201,10 +216,22 @@ export function ReportView({ reportId }: { reportId: string }) {
             {report.edit_count > 0 && <span className="text-slate-500">· edited {report.edit_count}×</span>}
           </div>
         </div>
-        <Button variant="secondary" onClick={downloadPdf} loading={downloading}>
-          Download PDF
-        </Button>
+        <div className="flex flex-wrap gap-2">
+          {isSystemAdmin && <Button variant="secondary" onClick={() => setCorrecting(true)}>Correct</Button>}
+          <Button variant="secondary" onClick={downloadPdf} loading={downloading}>
+            Download PDF
+          </Button>
+          {isSystemAdmin && <Button variant="danger" onClick={deleteReport}>Delete</Button>}
+        </div>
       </header>
+
+      {correcting && (
+        <ReportEditor
+          report={report}
+          onClose={() => setCorrecting(false)}
+          onSaved={(updated) => { setReport(updated); setSuccess('Report corrected.'); }}
+        />
+      )}
 
       {report.review_remark && report.review_status === 'changes_requested' && (
         <div className="rounded-lg border border-orange-accent/30 bg-orange-accent/10 px-4 py-3 text-sm text-slate-800">

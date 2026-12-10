@@ -88,3 +88,44 @@ export interface SystemOverview {
   };
   activity: ActivityEvent[];
 }
+
+/** GET /api/admin/tree */
+export interface TreeCell {
+  id: string;
+  name: string;
+  login_code: string | null;
+  default_meeting_day: string | null;
+  meeting_time: string | null;
+  is_active: boolean;
+  leaders: string[];
+}
+
+export interface TreeSeniorCell {
+  id: string;
+  name: string;
+  login_code: string | null;
+  leaders: string[];
+  cells: TreeCell[];
+}
+
+export interface TreeFellowship {
+  id: string;
+  name: string;
+  location: string | null;
+  login_code: string | null;
+  leaders: string[];
+  senior_cells: TreeSeniorCell[];
+}
+
+export interface TreeZone {
+  id: string;
+  name: string;
+  location: string | null;
+  description: string | null;
+  login_code: string | null;
+  admins: string[];
+  pastors: string[];
+  fellowships: TreeFellowship[];
+}
+
+export type UnitType = 'zone' | 'fellowship' | 'senior_cell' | 'cell';
