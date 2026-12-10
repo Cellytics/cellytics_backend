@@ -47,6 +47,23 @@ export interface BreakdownRow {
   pending_review: number;
 }
 
+/** The best fellowship, senior cell or cell in the latest week with reports. */
+export interface TopOfWeek {
+  id: string;
+  name: string | null;
+  leader_name: string | null;
+  week_start: string;
+  is_this_week: boolean;
+  cells: number;
+  reports: number;
+  submission_rate: number;
+  attendance: number;
+  first_timers: number;
+  souls_won: number;
+  giving: number;
+  currency: string;
+}
+
 export interface MissingCell {
   cell_id: string;
   cell_name: string;
@@ -63,6 +80,7 @@ export interface Overview {
   this_week: { week_start: string; on_time: number; late: number; missing: number; missing_cells: MissingCell[] };
   trend: TrendWeek[];
   breakdown: BreakdownRow[];
+  top_of_week: TopOfWeek | null;
   review: { pending: number; approved: number; changes_requested: number };
 }
 
