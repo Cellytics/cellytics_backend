@@ -37,9 +37,16 @@ export const newClientId = () =>
     : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
   ).replace(/[^A-Za-z0-9_-]/g, '');
 
+/**
+ * Reports refused with this were stopped by an upload bug (since fixed), not
+ * by anything the leader wrote. They count as waiting again, so they send.
+ */
+const LOST_PHOTO_ERROR = 'file: Field required';
+
 export function readOutbox(): OutboxItem[] {
   try {
-    return JSON.parse(localStorage.getItem(KEY) || '[]');
+    const items: OutboxItem[] = JSON.parse(localStorage.getItem(KEY) || '[]');
+    return items.map((i) => (i.error === LOST_PHOTO_ERROR ? { ...i, error: undefined } : i));
   } catch {
     return [];
   }
