@@ -20,7 +20,9 @@ export type AuthEventDetail = { type: 'expired' } | { type: 'pin-change-required
 
 export const apiClient = axios.create({
   baseURL: API_BASE_URL,
-  headers: { 'Content-Type': 'application/json' },
+  // No default Content-Type: axios picks JSON for objects and multipart for
+  // FormData. Forcing JSON here makes it turn photo uploads into JSON, which
+  // drops the file.
   timeout: 30_000,
 });
 
