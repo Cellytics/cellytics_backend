@@ -19,6 +19,15 @@ export const HomeIcon = () => (
   </svg>
 );
 
+/** Safari's Share button, for the Home Screen steps. */
+export const ShareIcon = () => (
+  <svg {...base}>
+    <path d="M12 15V3" />
+    <path d="m8 6.5 4-4 4 4" />
+    <path d="M8 10H5.5v11h13V10H16" />
+  </svg>
+);
+
 export const HistoryIcon = () => (
   <svg {...base}>
     <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />

@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { ErrorAlert } from '@/components/ErrorAlert';
 import { AuthFrame } from '@/components/leader/AuthFrame';
+import { ShareIcon } from '@/components/leader/icons';
 import { useAuth } from '@/context/AuthContext';
 import type { User } from '@/types/auth';
 
@@ -112,8 +113,22 @@ export default function LeaderLoginPage() {
       {showInstallTip && (
         <div className="mt-6 rounded-xl border border-gold/40 bg-gold/10 px-4 py-3 text-sm text-slate-700">
           <p className="font-semibold text-navy">Keep Cellytics on your Home Screen</p>
-          <p className="mt-1">
-            In Safari, tap the Share button, then <span className="font-medium">Add to Home Screen</span>. It then opens like an app.
+          <p className="mt-1">It then opens like an app. In Safari:</p>
+          <ol className="mt-2 list-decimal space-y-1.5 pl-5">
+            <li>
+              Tap Share{' '}
+              <span className="inline-block align-[-5px] text-navy">
+                <ShareIcon />
+              </span>{' '}
+              at the bottom of the screen. Can&apos;t see it? Tap the web address first. On newer iPhones, tap{' '}
+              <span className="font-semibold">•••</span>, then Share.
+            </li>
+            <li>
+              Scroll down and tap <span className="font-medium">Add to Home Screen</span>.
+            </li>
+          </ol>
+          <p className="mt-3 border-t border-gold/30 pt-2">
+            <span className="font-medium">Don&apos;t use a Private tab.</span> A report that has not been sent yet is lost when you close it.
           </p>
         </div>
       )}
